@@ -266,9 +266,12 @@ std::vector<Slab> hollowBox(double b, double c)
     };
 }
 
-// Sub-emitters for one layer. rateShare = this layer's share of the total
-// rate the dataref gives.
-std::string subEmitters(int type, double box, double core, double life, double rateShare)
+// Emitters for one layer, one per slab, each with a single sub-emitter (the
+// layout X-Plane's own files use; several sub-emitters in one emitter crashed
+// X-Plane 12.4). rateShare = this layer's share of the total rate the dataref
+// gives. Adds the matching EMITTER lines for the OBJ to objLines.
+std::string emitters(const char* prefix, int type, double box, double core, double life, double rateShare,
+                     std::string& objLines)
 {
     std::ostringstream s;
     s.setf(std::ios::fixed);
@@ -276,8 +279,12 @@ std::string subEmitters(int type, double box, double core, double life, double r
     const std::vector<Slab> slabs = hollowBox(box, core);
     double total = 0;
     for (const Slab& sl : slabs) total += sl.volume();
+    int i = 0;
     for (const Slab& sl : slabs) {
         const double share = rateShare * sl.volume() / total;
+        const std::string name = std::string(prefix) + "_" + std::to_string(i++);
+        objLines += "EMITTER " + name + " 0 0 0 0 0 0\n";
+        s << "EMITTER\n NAME " << name << "\n EMIT_MODE STREAM\n";
         s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
         // Slot 1: total particles per second (dataref), scaled to this slab.
         s << range("EMIT_RATE", 0, 0, 1, 200000, 200000 * share, 200000 * share);
@@ -292,6 +299,7 @@ std::string subEmitters(int type, double box, double core, double life, double r
         s << range("INITIAL_SIZE", 0.6, 1.4) << range("INITIAL_ALPHA", 0.35, 1.0);
         s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
         s << "END_SUB_EMITTER\n";
+        s << "DATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
     }
     return s.str();
 }
@@ -316,16 +324,15 @@ bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, c
     std::ostringstream s;
     s << "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " << base << ".png\n";
     s << particleBlock(nearL, mode, p) << particleBlock(farL, mode, p);
-    s << "EMITTER\n NAME rain\n EMIT_MODE STREAM\n";
-    s << subEmitters(0, nearBox, p.particle_core_m, life, nearCount / total);
+    std::string objLines;
+    s << emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, objLines);
     // The far layer starts outside the near layer's box.
-    s << subEmitters(1, farBox, nearBox, life, farCount / total);
-    s << "DATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
+    s << emitters("rain_far", 1, farBox, nearBox, life, farCount / total, objLines);
     s << " TEX_CELLS_X 1\n TEX_CELLS_Y 1\nDATAREFS 0\nEND_PARTICLE_SYSTEM\n";
 
     std::ostringstream o;
     o << "I\n800\nOBJ\n\nTEXTURE \nPARTICLE_SYSTEM " << base << ".pss\nPOINT_COUNTS 0 0 0 0\n\n"
-      << "EMITTER rain 0 0 0 0 0 0\n";
+      << objLines;
 
     const std::string pss = dir + base + ".pss", objPath = dir + base + ".obj";
     std::ofstream ps(fs::u8path(pss), std::ios::trunc), os(fs::u8path(objPath), std::ios::trunc);
@@ -339,7 +346,7 @@ bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, c
 
 // ------------------------------------------------------------- lifetime
 
-void ParticleRain::start(const std::string& pluginDir, const Params& p)
+void ParticleRain::start(const std::string& pluginDir, const Params& p, bool retry)
 {
     stop();
     if (p.particle_rain == 0) {
@@ -351,6 +358,16 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p)
     const std::string dir = pluginDir + sep + "particles" + sep;
     std::error_code ec;
     fs::create_directories(fs::u8path(dir), ec);
+
+    // Crash guard: this marker exists only while X-Plane loads our particle
+    // files. If it is still there at start, that load crashed the sim, so
+    // don't try again unless the user asks.
+    const fs::path marker = fs::u8path(dir + "loading.marker");
+    if (fs::exists(marker, ec) && !retry) {
+        xppLog("Particle rain NOT loaded: loading it crashed X-Plane last time. Change the particle settings, "
+               "then use Plugins > XPParticles > Reload settings to try again");
+        return;
+    }
     // Old generated files. X-Plane caches files by path, so every start uses
     // a new name.
     for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
@@ -370,6 +387,9 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p)
     std::string rel = files_[0];
     const std::string root = sys;
     if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
+    { std::ofstream(marker) << "XPParticles was loading " << rel << "\n"; }
+    marker_ = marker.u8string();
+    framesSinceLoad_ = 0;
     obj_ = XPLMLoadObject(rel.c_str());
     if (!obj_) {
         xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
@@ -383,6 +403,12 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p)
 
 void ParticleRain::stop()
 {
+    // A normal stop is not a crash.
+    if (!marker_.empty()) {
+        std::error_code ec;
+        fs::remove(fs::u8path(marker_), ec);
+        marker_.clear();
+    }
     if (inst_) XPLMDestroyInstance(inst_);
     if (obj_) XPLMUnloadObject(obj_);
     inst_ = nullptr;
@@ -393,6 +419,12 @@ void ParticleRain::stop()
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
     if (!inst_) return;
+    // Running fine for a while (including emitting, if it rains): not a crash.
+    if (!marker_.empty() && ++framesSinceLoad_ > 600 && rate > 0) {
+        std::error_code ec;
+        fs::remove(fs::u8path(marker_), ec);
+        marker_.clear();
+    }
 
     const float life = std::max(p.particle_life_s, 0.1f);
     const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles)) +

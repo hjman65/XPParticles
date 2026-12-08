@@ -148,7 +148,7 @@ void menuHandler(void*, void* itemRef)
         p.force_snow = keep.force_snow;
         p.debug_solid = keep.debug_solid;
         applyOverrides();
-        if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p);
+        if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p, true);
         break;
     }
     case kMenuSave: gSettings.save(gIniPath); break;
@@ -361,7 +361,7 @@ PLUGIN_API int XPluginEnable(void)
            !gModernDriver ? "unknown" : (XPLMGetDatai(gModernDriver) ? "Vulkan/Metal" : "OpenGL"));
     XPLMRegisterFlightLoopCallback(drawWatchdog, 5.0f, nullptr);
     gEnabled = true;
-    gParticles.start(parentDir(gIniPath), gSettings.p);
+    gParticles.start(parentDir(gIniPath), gSettings.p, false);
     XPLMRegisterFlightLoopCallback(particleLoop, -1.0f, nullptr);
     applyOverrides();
     XPLMRegisterFlightLoopCallback(overrideLoop, 1.0f, nullptr);

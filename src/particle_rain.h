@@ -26,7 +26,9 @@ public:
 
     // Writes the files from the settings and loads them. Safe to call again
     // to apply new settings.
-    void start(const std::string& pluginDir, const Params& p);
+    // retry = the user asked (Reload settings): load even if the last load
+    // crashed X-Plane.
+    void start(const std::string& pluginDir, const Params& p, bool retry);
     void stop();
 
     // Every frame from a flight loop (never from a draw callback).
@@ -44,6 +46,8 @@ private:
 
     XPLMDataRef rateRef_ = nullptr, speedRef_ = nullptr;
     int lastState_ = -1;
+    std::string marker_;  // crash-guard file, removed once the rain has run a while
+    int framesSinceLoad_ = 0;
 
 public:
     // Values the emitter reads (also published as datarefs).
