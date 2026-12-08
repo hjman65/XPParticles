@@ -152,7 +152,8 @@ void SimState::init()
 
     precip_.find({"sim/weather/aircraft/precipitation_on_aircraft_ratio",
                   "sim/weather/precipitation_on_aircraft_ratio"});
-    rainPercent_.find({"sim/weather/rain_percent"});
+    // Old name, only if the new one is missing (X-Plane warns about using it).
+    if (!precip_.valid()) rainPercent_.find({"sim/weather/rain_percent"});
     temp_.find({"sim/weather/aircraft/temperature_ambient_deg_c", "sim/weather/temperature_ambient_c",
                 "sim/cockpit2/temperature/outside_air_temp_degc"});
     windX_.find({"sim/weather/aircraft/wind_now_x_msc", "sim/weather/wind_now_x_msc"});

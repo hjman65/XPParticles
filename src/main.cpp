@@ -25,7 +25,10 @@ Renderer gRenderer;
 std::string gIniPath;
 
 std::vector<XPLMDataRef> gOwnedRefs;
-bool gDrawRegistered = false;
+bool gDrawBefore = false, gDrawAfter = false; // registered
+int gDrawCalls = 0;
+bool gSawAfter = false;
+XPLMDataRef gModernDriver = nullptr;
 
 XPLMMenuID gMenu = nullptr;
 XPPHost* gHost = nullptr; // set when run by the loader (XPParticles.xpl)
@@ -238,8 +241,14 @@ void logDrawStatus(int status, const char* what)
     xppLog("Draw callback: %s", what);
 }
 
-int drawCallback(XPLMDrawingPhase, int, void*)
+int drawCallback(XPLMDrawingPhase, int isBefore, void*)
 {
+    if (gDrawCalls++ == 0)
+        xppLog("Draw callback: first call from X-Plane (%s the 3D scene)", isBefore ? "before" : "after");
+    // Registered both before and after, in case X-Plane only calls one: draw
+    // after when X-Plane calls that, otherwise before.
+    if (!isBefore) gSawAfter = true;
+    else if (gSawAfter) return 1;
     const Params& p = gSettings.p;
     if (p.enabled == 0) {
         logDrawStatus(0, "disabled in the menu");
@@ -257,6 +266,14 @@ int drawCallback(XPLMDrawingPhase, int, void*)
     logDrawStatus(3, "drawing");
     gRenderer.draw(f, p, gSim);
     return 1;
+}
+
+// Says so in Log.txt if X-Plane never calls the 3D draw callback.
+float drawWatchdog(float, float, int, void*)
+{
+    if (gDrawCalls == 0)
+        xppLog("WARNING: X-Plane has not called the 3D draw callback in 5 seconds, so nothing can be drawn");
+    return 0; // run once
 }
 
 } // namespace
@@ -303,9 +320,15 @@ PLUGIN_API void XPluginStop(void)
 
 PLUGIN_API int XPluginEnable(void)
 {
-    gDrawRegistered = XPLMRegisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr) != 0;
-    if (!gDrawRegistered)
-        xppLog("Could not register the 3D drawing callback (Metal is not supported; use Vulkan on Windows/Linux)");
+    gDrawCalls = 0;
+    gSawAfter = false;
+    gDrawBefore = XPLMRegisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 1, nullptr) != 0;
+    gDrawAfter = XPLMRegisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr) != 0;
+    gModernDriver = XPLMFindDataRef("sim/graphics/view/using_modern_driver");
+    xppLog("Enabled. 3D draw callback registered: before %s, after %s. Graphics: %s", gDrawBefore ? "yes" : "NO",
+           gDrawAfter ? "yes" : "NO",
+           !gModernDriver ? "unknown" : (XPLMGetDatai(gModernDriver) ? "Vulkan/Metal" : "OpenGL"));
+    XPLMRegisterFlightLoopCallback(drawWatchdog, 5.0f, nullptr);
     applyOverrides();
     XPLMRegisterFlightLoopCallback(overrideLoop, 1.0f, nullptr);
     XPLMRegisterFlightLoopCallback(announceDatarefs, 1.0f, nullptr);
@@ -314,8 +337,10 @@ PLUGIN_API int XPluginEnable(void)
 
 PLUGIN_API void XPluginDisable(void)
 {
-    if (gDrawRegistered) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
-    gDrawRegistered = false;
+    if (gDrawBefore) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 1, nullptr);
+    if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
+    gDrawBefore = gDrawAfter = false;
+    XPLMUnregisterFlightLoopCallback(drawWatchdog, nullptr);
     XPLMUnregisterFlightLoopCallback(overrideLoop, nullptr);
     XPLMUnregisterFlightLoopCallback(announceDatarefs, nullptr);
     restoreOverrides();
