@@ -18,7 +18,7 @@ jobs:
             name: linux
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -32,7 +32,7 @@ jobs:
           curl -fsSL https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-linux-x86_64-release.tar.gz | tar -xz -C "$RUNNER_TEMP"
           sh tools/check_shaders.sh "$(find "$RUNNER_TEMP" -type f -name glslang | head -1)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: XPParticles-${{ matrix.name }}
           path: build/XPParticles
@@ -41,7 +41,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: XPParticles-*
           path: XPParticles
@@ -51,7 +51,7 @@ jobs:
         run: find XPParticles -type f
 
       # Unzip this into X-Plane 12/Resources/plugins/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: XPParticles-plugin
           path: XPParticles
