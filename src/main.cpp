@@ -191,6 +191,7 @@ void registerDatarefs()
         {"xpparticles/debug/precip", &f.precip},          {"xpparticles/debug/snow_mix", &f.snowMix},
         {"xpparticles/debug/landing_lights", &f.dbgLanding}, {"xpparticles/debug/taxi_light", &f.dbgTaxi},
         {"xpparticles/debug/temperature_c", &f.dbgTempC},  {"xpparticles/debug/daylight", &f.daylight},
+        {"xpparticles/debug/sky_lux", &f.skyLux},
     };
     for (const auto& d : debug) {
         registerFloat(d.name, getDebug, nullptr, d.value);

@@ -19,6 +19,32 @@ float smoothstep(float e0, float e1, float x)
     return t * t * (3.0f - 2.0f * t);
 }
 
+// Diffuse sky illuminance (lux) under cloud for a given sun elevation,
+// interpolated in log space between typical measured values from deep night
+// through twilight to an overcast day. Precipitation darkens it further.
+float skyIlluminanceLux(float sunDeg, float precip)
+{
+    static const float table[][2] = {
+        {-18.0f, 0.002f}, {-12.0f, 0.01f}, {-6.0f, 1.5f},   {-3.0f, 25.0f},     {0.0f, 200.0f},
+        {5.0f, 1500.0f},  {10.0f, 3500.0f}, {20.0f, 8000.0f}, {40.0f, 15000.0f}, {90.0f, 22000.0f},
+    };
+    const int n = static_cast<int>(sizeof(table) / sizeof(table[0]));
+    float lux = table[0][1];
+    if (sunDeg >= table[n - 1][0]) {
+        lux = table[n - 1][1];
+    } else {
+        for (int i = 0; i + 1 < n; ++i) {
+            if (sunDeg < table[i + 1][0]) {
+                if (sunDeg <= table[i][0]) break;
+                const float t = (sunDeg - table[i][0]) / (table[i + 1][0] - table[i][0]);
+                lux = std::exp(std::log(table[i][1]) + t * (std::log(table[i + 1][1]) - std::log(table[i][1])));
+                break;
+            }
+        }
+    }
+    return lux * (1.0f - 0.5f * clamp01(precip));
+}
+
 Vec3 add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 scale(const Vec3& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
@@ -227,7 +253,9 @@ const FrameState& SimState::update(const Params& p)
     haveLastCam_ = true;
 
     // --- Daylight
-    f_.daylight = smoothstep(-8.0f, 12.0f, static_cast<float>(sunPitch_.get(45.0)));
+    const float sun = static_cast<float>(sunPitch_.get(45.0));
+    f_.daylight = smoothstep(-8.0f, 12.0f, sun);
+    f_.skyLux = skyIlluminanceLux(sun, f_.precip);
 
     // --- Aircraft lights
     f_.dbgLanding = static_cast<float>(landingRatio_.valid() ? landingRatio_.get() : landingSwitch_.get());

@@ -14,9 +14,12 @@
     X(enabled, 1.0f, "1 = draw XPParticles precipitation, 0 = off")                                    \
     X(force_precip, -1.0f, "-1 = follow X-Plane weather; 0..1 = force this precipitation amount")      \
     X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
-    X(brightness, 3.0f, "Overall brightness multiplier for all particles")                             \
-    X(ambient_gain, 1.0f, "How visible precipitation is from daylight/sky light alone")                \
-    X(light_gain, 1.0f, "How strongly landing/taxi lights light up precipitation")                     \
+    X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
+    X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \
+    X(light_gain, 1.0f, "Multiplier on how strongly landing/taxi lights light up precipitation")       \
+    X(scene_match, 1.0f, "1 = match brightness to what X-Plane is rendering; 0 = use unit_scale")      \
+    X(scene_brightness, 0.4f, "Typical screen brightness relative to the sky (used by scene_match)")   \
+    X(unit_scale, 1.0f, "Only if scene_match = 0: X-Plane colour units per cd/m2")                     \
     X(exposure_ms, 12.0f, "Eye 'shutter time' in ms: streak length = relative speed x this")           \
     X(count_near, 40000.0f, "Max particles in the near layer (at full precipitation, max 65536)")      \
     X(count_far, 40000.0f, "Max particles in the far layer (at full precipitation, max 65536)")        \
@@ -27,15 +30,13 @@
     X(rain_fall_mps, 7.0f, "Raindrop fall speed in heavy rain (m/s); light rain falls slower")         \
     X(snow_fall_mps, 1.2f, "Snowflake fall speed (m/s)")                                               \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
-    X(rain_opacity, 0.15f, "How much a raindrop darkens what is behind it (0..1)")                     \
-    X(snow_opacity, 0.85f, "How much a snowflake hides what is behind it (0..1)")                      \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
     X(light_color_r, 1.0f, "Aircraft light color, red")                                                \
     X(light_color_g, 0.95f, "Aircraft light color, green")                                             \
     X(light_color_b, 0.85f, "Aircraft light color, blue")                                              \
-    XPP_LIGHT_PARAMS(X, landing_l, -2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 500.0f)              \
-    XPP_LIGHT_PARAMS(X, landing_r, 2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 500.0f)               \
-    XPP_LIGHT_PARAMS(X, taxi, 0.0f, -1.2f, -3.0f, 8.0f, 0.0f, 12.0f, 30.0f, 250.0f)
+    XPP_LIGHT_PARAMS(X, landing_l, -2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 300000.0f)           \
+    XPP_LIGHT_PARAMS(X, landing_r, 2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 300000.0f)            \
+    XPP_LIGHT_PARAMS(X, taxi, 0.0f, -1.2f, -3.0f, 8.0f, 0.0f, 12.0f, 30.0f, 80000.0f)
 
 // One spotlight. Position is in aircraft coordinates relative to the CG:
 // x = right, y = up, z = aft (so forward is negative z). Angles in degrees.
@@ -47,7 +48,7 @@
     X(n##_yaw, yaw, "Light aim, degrees to the right of the nose")                     \
     X(n##_inner_deg, inner, "Beam half-angle at full brightness (deg)")                \
     X(n##_outer_deg, outer, "Beam half-angle where light fades to zero (deg)")         \
-    X(n##_power, power, "Light strength")
+    X(n##_power, power, "Peak beam intensity in candela (airliner landing ~300000, GA ~100000)")
 
 struct Params {
 #define XPP_FIELD(name, def, help) float name = def;

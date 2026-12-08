@@ -50,6 +50,40 @@ typedef std::ptrdiff_t GLintptr;
 #define GL_CURRENT_PROGRAM 0x8B8D
 #define GL_ARRAY_BUFFER_BINDING 0x8894
 #define GL_VERTEX_ARRAY_BINDING 0x85B5
+#define GL_SCISSOR_TEST 0x0C11
+#define GL_SAMPLES 0x80A9
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define GL_TEXTURE_MAG_FILTER 0x2800
+#define GL_TEXTURE_WRAP_S 0x2802
+#define GL_TEXTURE_WRAP_T 0x2803
+#define GL_TEXTURE_BASE_LEVEL 0x813C
+#define GL_TEXTURE_MAX_LEVEL 0x813D
+#define GL_CLAMP_TO_EDGE 0x812F
+#define GL_NEAREST 0x2600
+#define GL_LINEAR 0x2601
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
+#define GL_RGB 0x1907
+#define GL_RGBA 0x1908
+#define GL_HALF_FLOAT 0x140B
+#define GL_UNSIGNED_BYTE 0x1401
+#define GL_RGBA8 0x8058
+#define GL_RGB10_A2 0x8059
+#define GL_RGBA16F 0x881A
+#define GL_RGBA32F 0x8814
+#define GL_R11F_G11F_B10F 0x8C3A
+#define GL_UNSIGNED_NORMALIZED 0x8C17
+#define GL_COLOR_BUFFER_BIT 0x00004000
+#define GL_FRAMEBUFFER 0x8D40
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#define GL_BACK_LEFT 0x0402
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE 0x8211
+#define GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE 0x8212
 #define GL_VENDOR 0x1F00
 #define GL_RENDERER 0x1F01
 #define GL_VERSION 0x1F02
@@ -97,7 +131,16 @@ typedef std::ptrdiff_t GLintptr;
     X(void, EnableVertexAttribArray, (GLuint idx))                                       \
     X(void, VertexAttribPointer, (GLuint idx, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void* ptr)) \
     X(void, VertexAttribDivisor, (GLuint idx, GLuint divisor))                           \
-    X(void, DrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instances))
+    X(void, DrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instances)) \
+    X(void, TexImage2D, (GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void* data)) \
+    X(void, TexParameteri, (GLenum target, GLenum pname, GLint v))                       \
+    X(void, GenerateMipmap, (GLenum target))                                             \
+    X(void, GenFramebuffers, (GLsizei n, GLuint * out))                                  \
+    X(void, BindFramebuffer, (GLenum target, GLuint fb))                                 \
+    X(void, FramebufferTexture2D, (GLenum target, GLenum att, GLenum textarget, GLuint tex, GLint level)) \
+    X(GLenum, CheckFramebufferStatus, (GLenum target))                                   \
+    X(void, BlitFramebuffer, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter)) \
+    X(void, GetFramebufferAttachmentParameteriv, (GLenum target, GLenum att, GLenum pname, GLint * out))
 
 #define XPP_DECLARE_GL(ret, name, params) extern ret(XPP_APIENTRY* xgl##name) params;
 XPP_GL_FUNCS(XPP_DECLARE_GL)

@@ -12,6 +12,12 @@ rain and snow *in the world around the aircraft*:
   and fall. Each streak is the real motion blur of the drop relative to your eye
   over a short exposure, and its light is spread along the streak, so at speed
   rain becomes faint fine lines instead of bright beams converging on you.
+- **Brightness follows the sim's own lighting.** Particles are lit in real-world
+  units: sky light from the sun's height and the weather, and aircraft lights
+  in candela. Each frame the plugin also measures how bright X-Plane's rendered
+  image is and matches it. In daylight a drop looks almost like what's behind it
+  and is hard to see. At night with the landing lights on, it glows. Flashing
+  or wig-wag lights flash in the rain too.
 - Snow falls slowly, flutters and is drawn as soft flakes, with rain/snow chosen
   by outside air temperature.
 
@@ -41,11 +47,15 @@ Useful knobs:
 
 | Setting | What it does |
 | --- | --- |
-| `brightness` | Overall brightness of all particles |
-| `light_gain` | How strongly the aircraft lights light up the rain |
-| `ambient_gain` | How visible rain is in daylight |
+| `brightness` | Multiplier on all particle brightness (1 = physically based) |
+| `light_gain` | Multiplier on how strongly the aircraft lights light up the rain |
+| `ambient_gain` | Multiplier on how visible rain is from daylight alone |
+| `scene_brightness` | Brightness matching reference. Raise it if rain is too bright overall, lower it if too dim |
 | `exposure_ms` | Streak length. Lower = shorter, crisper streaks at speed |
 | `count_near`, `count_far` | Number of particles (density) |
+
+On first use, `Log.txt` has a line `XPParticles: Scene buffer: ...` that says
+whether X-Plane hands the plugin an HDR image. Please include it in any bug report.
 
 ### Fitting the lights to your aircraft
 
@@ -75,3 +85,16 @@ cmake --build build --config Release
 ```
 
 The X-Plane SDK is downloaded automatically. Output goes to `build/XPParticles/`.
+
+### Building locally with Zig (no Visual Studio needed)
+
+[Zig](https://ziglang.org/) can build the Windows and Linux plugins from Linux.
+With `zig-cc-<os>` / `zig-c++-<os>` / `zig-ar` / `zig-ranlib` wrapper scripts on
+your PATH (each runs `zig cc -target x86_64-windows-gnu ...` and so on), plus Ninja:
+
+```
+cmake -S . -B build/windows -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/zig-windows.cmake
+cmake --build build/windows
+```
+
+Use `cmake/zig-linux.cmake` for Linux.

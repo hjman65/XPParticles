@@ -49,6 +49,7 @@ struct FrameState {
     float animTime = 0; // seconds, wraps; drives snow flutter
 
     float daylight = 0; // 0 night .. 1 full day
+    float skyLux = 0;   // modelled sky illuminance under the current weather (lux)
 
     static const int kMaxLights = 4;
     SpotLight lights[kMaxLights];

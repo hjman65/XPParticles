@@ -57,9 +57,20 @@ uniform int uNumLights;
 uniform vec4 uLightPos[4];   // xyz: relative to camera; w: power
 uniform vec4 uLightDir[4];   // xyz: direction; w: cos(outer)
 uniform vec4 uLightColor[4]; // rgb: color; w: cos(inner)
-uniform vec3 uAmbient;
 uniform float uBrightness;
-uniform vec2 uOpacity;       // rain, snow
+uniform float uAmbientGain;
+
+// Brightness matching. Lighting is computed in real units (cd/m2) and
+// converted to X-Plane's colour units with k. With auto scale, k is measured
+// every frame: average brightness of what X-Plane rendered divided by the
+// average brightness the sky model predicts.
+uniform sampler2D uScene;    // small mipmapped copy of the frame so far
+uniform int uSceneOk;
+uniform float uSceneMaxLod;
+uniform int uAutoScale;
+uniform float uUnitScale;    // fixed k when not auto
+uniform float uSkyLum;       // modelled sky luminance (cd/m2)
+uniform float uSceneRefLum;  // modelled average scene luminance (cd/m2)
 
 noperspective out vec2 vLocal;
 flat out float vLen;
@@ -90,9 +101,9 @@ void main()
     float rnd = aSeed.w;
     // Per-particle fall speed factor, quantised to tenths so the wrap of
     // uFall at 10 * box stays seamless.
-    float k = (7.0 + floor(rnd * 7.0)) / 10.0;
+    float fallK = (7.0 + floor(rnd * 7.0)) / 10.0;
 
-    vec3 cell = aSeed.xyz - (uPhase + vec3(0.0, uFall * k, 0.0)) / uBox;
+    vec3 cell = aSeed.xyz - (uPhase + vec3(0.0, uFall * fallK, 0.0)) / uBox;
     vec3 d = (fract(cell + 0.5) - 0.5) * uBox; // offset from camera (m)
 
     // Snowflakes flutter sideways.
@@ -111,7 +122,7 @@ void main()
 
     // Motion blur: segment from now back to where the particle was relative
     // to the camera one exposure ago.
-    vec3 vel = uWind + vec3(0.0, -uFallSpeed * k, 0.0) + flutterVel;
+    vec3 vel = uWind + vec3(0.0, -uFallSpeed * fallK, 0.0) + flutterVel;
     vec3 rel = vel - uCamVel;
     mat3 R = mat3(uMV);
     vec3 a = R * d;
@@ -140,9 +151,34 @@ void main()
     // Energy conservation: a drop's light is spread over its streak.
     float energy = (dpx * dpx) / (wpx * (wpx + len));
 
-    // Lighting
+    // --- Brightness scale (X-Plane colour units per cd/m2) and background
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    const vec3 SKY_TINT = vec3(0.92, 0.98, 1.08);
+    float k = uUnitScale;
+    vec3 bg;
+    if (uSceneOk == 1) {
+        if (uAutoScale == 1) {
+            float avg = dot(textureLod(uScene, vec2(0.5), uSceneMaxLod).rgb, LUMA);
+            k = max(avg, 1e-12) / max(uSceneRefLum, 1e-6);
+        }
+        vec2 uv = clamp(ca.xy / ca.w * 0.5 + 0.5, 0.0, 1.0);
+        bg = textureLod(uScene, uv, 4.0).rgb; // blurred scene behind the drop
+    } else {
+        bg = vec3(uSkyLum * 0.3 * k);
+    }
+
+    // --- Daylight. A raindrop is a tiny lens: it shows a compressed image of
+    // its surroundings, mostly the bright sky. So rain looks a little lighter
+    // than dark backgrounds and nearly vanishes against bright ones. Snow is
+    // a white diffuse reflector.
+    vec3 skyRad = uSkyLum * k * SKY_TINT;
+    vec3 rainAmb = mix(bg, skyRad, 0.6);
+    vec3 snowAmb = skyRad * 0.8;
+    vec3 col = mix(rainAmb, snowAmb, uSnow) * uAmbientGain;
+
+    // --- Aircraft lights, in real units: illuminance = candela / distance^2,
+    // radiance = illuminance x phase function (per steradian).
     vec3 toCam = -d / max(r, 1e-3);
-    vec3 col = uAmbient * mix(1.0, 3.0, uSnow);
     for (int i = 0; i < 4; ++i) {
         if (i >= uNumLights) break;
         vec3 lv = d - uLightPos[i].xyz;
@@ -150,17 +186,19 @@ void main()
         vec3 l = lv / max(ld, 1e-3);
         float cone = smoothstep(uLightDir[i].w, uLightColor[i].w, dot(l, uLightDir[i].xyz));
         float c = dot(l, toCam);
-        // Water drops: strong forward peak plus a back-reflection lobe.
-        float phRain = 4.0 * PI * (0.55 * hg(0.8, c) + 0.30 * hg(-0.6, c)) + 0.15;
-        float phSnow = 4.0 * PI * 0.5 * hg(0.5, c) + 0.5;
-        float ph = mix(phRain, phSnow, uSnow);
-        col += uLightColor[i].rgb * uLightPos[i].w * cone * ph / (ld * ld + 0.5);
+        // Water drops: strong forward peak plus a back-reflection (glint) lobe.
+        float phRain = 0.55 * hg(0.8, c) + 0.30 * hg(-0.6, c) + 0.15 / (4.0 * PI);
+        // Snow: brighter, broader scattering.
+        float phSnow = 2.5 * (0.5 * hg(0.5, c) + 0.5 / (4.0 * PI));
+        float illum = uLightPos[i].w * cone / (ld * ld + 0.5);
+        col += uLightColor[i].rgb * illum * mix(phRain, phSnow, uSnow) * k;
     }
 
+    // Drops cover only a fraction of each pixel along their streak; within
+    // that fraction they replace the background with their own light.
     float amount = clamp(energy * fade, 0.0, 1.0);
-    float opacity = mix(uOpacity.x, uOpacity.y, uSnow);
-    vColor = vec4(col * uBrightness * amount, opacity * amount);
-    if (max(max(vColor.r, vColor.g), max(vColor.b, vColor.a)) < 1.0 / 2048.0) { cull(); return; }
+    vColor = vec4(col * uBrightness * amount, amount);
+    if (amount < 1.0 / 1024.0) { cull(); return; }
 
     float halfW = 0.5 * wpx + 1.0; // +1 px for anti-aliasing
     vec2 base = aCorner.x < 0.5 ? sa - dir * halfW : sb + dir * halfW;
@@ -298,9 +336,15 @@ bool Renderer::buildProgram()
     u_.lightPos = loc("uLightPos");
     u_.lightDir = loc("uLightDir");
     u_.lightColor = loc("uLightColor");
-    u_.ambient = loc("uAmbient");
     u_.brightness = loc("uBrightness");
-    u_.opacity = loc("uOpacity");
+    u_.ambientGain = loc("uAmbientGain");
+    u_.scene = loc("uScene");
+    u_.sceneOk = loc("uSceneOk");
+    u_.sceneMaxLod = loc("uSceneMaxLod");
+    u_.autoScale = loc("uAutoScale");
+    u_.unitScale = loc("uUnitScale");
+    u_.skyLum = loc("uSkyLum");
+    u_.sceneRefLum = loc("uSceneRefLum");
     return true;
 }
 
@@ -346,9 +390,130 @@ bool Renderer::initGL()
     xglBindVertexArray(static_cast<GLuint>(prevVao));
     xglBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevBuf));
 
-    const GLenum err = xglGetError();
+    GLenum err = xglGetError();
     if (err != GL_NO_ERROR) xppLog("OpenGL error 0x%x during setup", err);
+
+    sceneOk_ = initSceneCapture();
+    err = xglGetError();
+    if (err != GL_NO_ERROR) {
+        xppLog("OpenGL error 0x%x setting up scene capture", err);
+        sceneOk_ = false;
+    }
+    if (!sceneOk_) xppLog("Scene brightness matching unavailable; using unit_scale instead");
     xppLog("Renderer ready");
+    return true;
+}
+
+bool Renderer::initSceneCapture()
+{
+    GLint prevRead = 0, prevDraw = 0;
+    xglGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+    xglGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+
+    XPLMGenerateTextureNumbers(&sceneTex_, 1);
+    XPLMBindTexture2d(sceneTex_, 0);
+    xglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, kSceneW, kSceneH, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, kSceneLevels - 1);
+    xglGenerateMipmap(GL_TEXTURE_2D); // allocate the mip chain
+    XPLMBindTexture2d(0, 0);
+
+    xglGenFramebuffers(1, &sceneFbo_);
+    xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo_);
+    xglFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, static_cast<GLuint>(sceneTex_),
+                            0);
+    const GLenum status = xglCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+
+    xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prevDraw));
+    xglBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevRead));
+
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        xppLog("Scene capture framebuffer incomplete (0x%x)", status);
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::captureScene(const int vp[4])
+{
+    // Clear errors raised before us so we only see our own.
+    for (int i = 0; i < 16 && xglGetError() != GL_NO_ERROR; ++i) {
+    }
+
+    GLint drawFb = 0, readFb = 0, samples = 0;
+    xglGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFb);
+    xglGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFb);
+    xglGetIntegerv(GL_SAMPLES, &samples);
+    const GLboolean scissorWasOn = xglIsEnabled(GL_SCISSOR_TEST);
+    if (scissorWasOn) xglDisable(GL_SCISSOR_TEST); // blits honour the scissor
+
+    xglBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(drawFb));
+
+    if (!sceneLogged_) {
+        sceneLogged_ = true;
+        const GLenum att = drawFb == 0 ? GL_BACK_LEFT : GL_COLOR_ATTACHMENT0;
+        GLint type = 0, bits = 0;
+        xglGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &type);
+        xglGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, att, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &bits);
+        const bool isFloat = type == GL_FLOAT;
+        if (isFloat) {
+            resolveFormat_ = bits >= 32 ? GL_RGBA32F : (bits == 11 ? GL_R11F_G11F_B10F : GL_RGBA16F);
+        } else {
+            resolveFormat_ = bits == 10 ? GL_RGB10_A2 : GL_RGBA8;
+        }
+        xppLog("Scene buffer: %s, %d bits red, %d samples, viewport %dx%d (%s)", isFloat ? "float" : "fixed point",
+               bits, samples, vp[2], vp[3], isFloat ? "HDR" : "probably not HDR");
+    }
+
+    int sx0 = vp[0], sy0 = vp[1], sx1 = vp[0] + vp[2], sy1 = vp[1] + vp[3];
+    if (samples > 0) {
+        // A multisampled buffer must be resolved at full size before scaling.
+        if (!resolveFbo_ || resolveW_ != vp[2] || resolveH_ != vp[3]) {
+            if (!resolveTex_) XPLMGenerateTextureNumbers(&resolveTex_, 1);
+            XPLMBindTexture2d(resolveTex_, 0);
+            const GLenum fmt = resolveFormat_ == GL_R11F_G11F_B10F ? GL_RGB : GL_RGBA;
+            xglTexImage2D(GL_TEXTURE_2D, 0, resolveFormat_, vp[2], vp[3], 0, fmt, GL_UNSIGNED_BYTE, nullptr);
+            xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            xglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            XPLMBindTexture2d(0, 0);
+            if (!resolveFbo_) xglGenFramebuffers(1, &resolveFbo_);
+            xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
+            xglFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                    static_cast<GLuint>(resolveTex_), 0);
+            resolveW_ = vp[2];
+            resolveH_ = vp[3];
+        }
+        xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo_);
+        xglBlitFramebuffer(sx0, sy0, sx1, sy1, 0, 0, vp[2], vp[3], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        xglBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo_);
+        sx0 = 0;
+        sy0 = 0;
+        sx1 = vp[2];
+        sy1 = vp[3];
+    }
+
+    xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo_);
+    xglBlitFramebuffer(sx0, sy0, sx1, sy1, 0, 0, kSceneW, kSceneH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+
+    xglBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawFb));
+    xglBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFb));
+    if (scissorWasOn) xglEnable(GL_SCISSOR_TEST);
+
+    // Box-filter down to 1x1 so we get both a blurred background and the
+    // frame's average brightness.
+    XPLMBindTexture2d(sceneTex_, 0);
+    xglGenerateMipmap(GL_TEXTURE_2D);
+
+    const GLenum err = xglGetError();
+    if (err != GL_NO_ERROR) {
+        xppLog("OpenGL error 0x%x capturing the scene; brightness matching switched off", err);
+        return false;
+    }
     return true;
 }
 
@@ -385,8 +550,12 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
         lightColor[i * 4 + 3] = L.cosInner;
     }
 
-    // Sky light: dimmer under heavy precipitation, a little left at night.
-    const float amb = p.ambient_gain * (0.01f + f.daylight * (1.0f - 0.5f * f.precip));
+    // Grab what X-Plane has drawn so far (before our state changes).
+    const bool haveScene = sceneOk_ && captureScene(vp);
+    if (sceneOk_ && !haveScene) sceneOk_ = false; // don't retry every frame
+
+    // Sky luminance (cd/m2) of a uniform overcast sky giving skyLux.
+    const float skyLum = f.skyLux / 3.14159265f;
 
     // --- GL state (restored at the end)
     GLint prevProgram = 0, prevVao = 0, prevBuf = 0;
@@ -395,8 +564,9 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     xglGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevBuf);
     const GLboolean cullWasOn = xglIsEnabled(GL_CULL_FACE);
 
-    XPLMSetGraphicsState(0 /*fog*/, 0 /*tex units*/, 0 /*lighting*/, 0 /*alpha test*/, 1 /*blend*/,
-                         1 /*depth test*/, 0 /*depth write*/);
+    XPLMSetGraphicsState(0 /*fog*/, haveScene ? 1 : 0 /*tex units*/, 0 /*lighting*/, 0 /*alpha test*/,
+                         1 /*blend*/, 1 /*depth test*/, 0 /*depth write*/);
+    if (haveScene) XPLMBindTexture2d(sceneTex_, 0);
     xglDisable(GL_CULL_FACE);
     xglDepthMask(GL_FALSE);
     xglDepthFunc(reverseZ ? GL_GEQUAL : GL_LEQUAL);
@@ -420,9 +590,15 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     xglUniform4fv(u_.lightPos, FrameState::kMaxLights, lightPos);
     xglUniform4fv(u_.lightDir, FrameState::kMaxLights, lightDir);
     xglUniform4fv(u_.lightColor, FrameState::kMaxLights, lightColor);
-    xglUniform3f(u_.ambient, 0.55f * amb, 0.60f * amb, 0.68f * amb);
     xglUniform1f(u_.brightness, p.brightness);
-    xglUniform2f(u_.opacity, p.rain_opacity, p.snow_opacity);
+    xglUniform1f(u_.ambientGain, p.ambient_gain);
+    xglUniform1i(u_.scene, 0);
+    xglUniform1i(u_.sceneOk, haveScene ? 1 : 0);
+    xglUniform1f(u_.sceneMaxLod, static_cast<float>(kSceneLevels - 1));
+    xglUniform1i(u_.autoScale, p.scene_match != 0 ? 1 : 0);
+    xglUniform1f(u_.unitScale, p.unit_scale);
+    xglUniform1f(u_.skyLum, skyLum);
+    xglUniform1f(u_.sceneRefLum, std::max(p.scene_brightness, 0.01f) * skyLum);
 
     xglBindVertexArray(vao_);
     xglBindBuffer(GL_ARRAY_BUFFER, instanceVbo_);
@@ -459,6 +635,7 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     }
 
     // --- Restore
+    if (haveScene) XPLMBindTexture2d(0, 0);
     xglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if (cullWasOn) xglEnable(GL_CULL_FACE);
     xglBindVertexArray(static_cast<GLuint>(prevVao));
