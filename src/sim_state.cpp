@@ -279,8 +279,17 @@ const FrameState& SimState::update(const Params& p)
     };
 
     f_.numLights = 0;
+    int beam = 0;
     for (const LightDef& d : defs) {
         const float power = d.power * clamp01(d.ratio);
+        {
+            const double pd = d.pitchDown * kDegToRad, yw = d.yaw * kDegToRad;
+            FrameState::Beam& B = f_.beams[beam++];
+            B.pos = add(planePos, rot.apply({d.x, d.y, d.z}));
+            B.dir = rot.apply({std::cos(pd) * std::sin(yw), -std::sin(pd), -std::cos(pd) * std::cos(yw)});
+            B.outerDeg = d.outer;
+            B.ratio = d.power > 0 ? clamp01(d.ratio) : 0.0f;
+        }
         if (power <= 0.0f || f_.numLights >= FrameState::kMaxLights) continue;
         const double pd = d.pitchDown * kDegToRad, yw = d.yaw * kDegToRad;
         const Vec3 dirAcf = {std::cos(pd) * std::sin(yw), -std::sin(pd), -std::cos(pd) * std::cos(yw)};

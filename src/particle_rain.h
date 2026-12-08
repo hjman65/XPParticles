@@ -1,11 +1,16 @@
 // Rain drawn by X-Plane's own particle system (X-Plane 12 never calls the
 // plugin 3D drawing phase the GL renderer uses).
 //
-// At start the plugin writes a texture, a particle system (.pss) and an OBJ
-// with one EMITTER into plugins/XPParticles/particles/, loads the OBJ as an
-// instance and moves it with the camera every frame. The emitter's rate and
-// particle speed are keyframed on two plugin datarefs, so the plugin controls
-// how much rain falls and which way the streaks point.
+// The plugin writes a texture, particle systems (.pss) and OBJs with EMITTERs
+// into plugins/XPParticles/particles/, loads them as instances and moves them
+// every frame. Each emitter's rate, particle speed and opacity are keyframed
+// on plugin datarefs, so the plugin controls how much rain falls, which way
+// the streaks point and how visible they are.
+//
+// X-Plane lights particles only with the sun and sky, not with lamps. So:
+// - the main system: rain around the camera, lit by the sky, faint at night;
+// - beam systems: extra rain along each aircraft light's beam that glows by
+//   itself in proportion to that light, so at night rain shows in your lights.
 #pragma once
 
 #include "settings.h"
@@ -16,6 +21,7 @@
 #include "XPLMScenery.h"
 
 #include <string>
+#include <vector>
 
 class ParticleRain {
 public:
@@ -25,32 +31,49 @@ public:
     void unregisterDatarefs();
 
     // Writes the files from the settings and loads them. Safe to call again
-    // to apply new settings.
-    // retry = the user asked (Reload settings): load even if the last load
-    // crashed X-Plane.
+    // to apply new settings. retry = the user asked (Reload settings): load
+    // even if the last load crashed X-Plane.
     void start(const std::string& pluginDir, const Params& p, bool retry);
     void stop();
 
     // Every frame from a flight loop (never from a draw callback).
     void update(const FrameState& f, const Params& p);
 
-private:
-    bool writeFiles(const std::string& dir, const std::string& base, const Params& p);
-    std::string billboardMode();
+    // One loaded particle system: its object, instance and the values its
+    // emitters read (rate per second, speed m/s, opacity multiplier).
+    struct System {
+        std::string refNames[3];
+        XPLMDataRef refs[3] = {};
+        float values[3] = {0, 0, 0};
+        XPLMObjectRef obj = nullptr;
+        XPLMInstanceRef inst = nullptr;
+    };
 
-    XPLMObjectRef obj_ = nullptr;
-    XPLMInstanceRef inst_ = nullptr;
-    std::string files_[2]; // absolute paths of the .obj and .pss in use
+private:
+    // A piece of a light beam covered by one beam system: a cube of
+    // half-size h centred d metres along the beam.
+    struct Segment {
+        int beam = 0;
+        double d = 0, h = 0;
+    };
+
+    bool load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
+              const std::string& objLines);
+    void unload(System& s);
+    std::string billboardMode();
+    std::string mainSystem(const std::string& tex, const Params& p, std::string& objLines);
+    std::string beamSystem(const std::string& tex, const Params& p, const Segment& seg, std::string& objLines);
+    static void place(System& s, const Vec3& pos, const Vec3& u);
+
+    static const int kMaxSegments = 24;
+    System main_;
+    System beams_[kMaxSegments];
+    std::vector<Segment> segments_;
+    double mainDensity_ = 0; // near-layer particles per m^3 in full rain
+
     std::string billboard_;
     bool billboardSearched_ = false;
-
-    XPLMDataRef rateRef_ = nullptr, speedRef_ = nullptr;
     int lastState_ = -1;
-    std::string marker_;  // crash-guard file, removed once the rain has run a while
+    std::string marker_; // crash-guard file, removed once the rain has run a while
     int framesSinceLoad_ = 0;
-
-public:
-    // Values the emitter reads (also published as datarefs).
-    float rate = 0;  // particles per second
-    float speed = 0; // particle speed (m/s)
 };

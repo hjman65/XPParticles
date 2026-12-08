@@ -54,6 +54,16 @@ struct FrameState {
 
     static const int kMaxLights = 4;
     SpotLight lights[kMaxLights];
+
+    // The three configured lights (landing left, landing right, taxi), always
+    // filled in, on or off: for the particle rain in the beams.
+    struct Beam {
+        Vec3 pos, dir;       // local coordinates
+        float outerDeg = 10; // beam half-angle
+        float ratio = 0;     // 0 = off .. 1 = full brightness
+    };
+    static const int kNumBeams = 3;
+    Beam beams[kNumBeams];
     int numLights = 0;
 
     // Debug values (exposed as read-only datarefs)

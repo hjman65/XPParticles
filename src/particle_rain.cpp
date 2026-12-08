@@ -21,9 +21,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* kRateRef = "xpparticles/pss/rate";
-const char* kSpeedRef = "xpparticles/pss/speed";
-const int kMaxParticles = 16000; // X-Plane allows at most 16384 per type
+const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kRadToDeg = 180.0 / 3.14159265358979323846;
 
 // ------------------------------------------------------------------ PNG
@@ -146,27 +144,40 @@ std::string range(const char* name, double lo, double hi, int slot = 0, double x
 // ------------------------------------------------------------- datarefs
 
 namespace {
-float getRate(void* self) { return static_cast<ParticleRain*>(self)->rate; }
-float getSpeed(void* self) { return static_cast<ParticleRain*>(self)->speed; }
 
-XPLMDataRef registerRO(const char* name, XPLMGetDataf_f get, void* self)
+float getValue(void* ref) { return *static_cast<const float*>(ref); }
+
+void registerSystem(ParticleRain::System& s, const std::string& prefix)
 {
-    return XPLMRegisterDataAccessor(name, xplmType_Float, 0, nullptr, nullptr, get, nullptr, nullptr, nullptr,
-                                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, self, nullptr);
+    const char* names[] = {"rate", "speed", "alpha"};
+    for (int i = 0; i < 3; ++i) {
+        s.refNames[i] = prefix + names[i];
+        s.refs[i] = XPLMRegisterDataAccessor(s.refNames[i].c_str(), xplmType_Float, 0, nullptr, nullptr, getValue,
+                                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                             nullptr, &s.values[i], nullptr);
+    }
 }
+
+void unregisterSystem(ParticleRain::System& s)
+{
+    for (XPLMDataRef& r : s.refs) {
+        if (r) XPLMUnregisterDataAccessor(r);
+        r = nullptr;
+    }
+}
+
 } // namespace
 
 void ParticleRain::registerDatarefs()
 {
-    rateRef_ = registerRO(kRateRef, getRate, this);
-    speedRef_ = registerRO(kSpeedRef, getSpeed, this);
+    registerSystem(main_, "xpparticles/pss/");
+    for (int i = 0; i < kMaxSegments; ++i) registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/");
 }
 
 void ParticleRain::unregisterDatarefs()
 {
-    if (rateRef_) XPLMUnregisterDataAccessor(rateRef_);
-    if (speedRef_) XPLMUnregisterDataAccessor(speedRef_);
-    rateRef_ = speedRef_ = nullptr;
+    unregisterSystem(main_);
+    for (System& s : beams_) unregisterSystem(s);
 }
 
 // ------------------------------------------------------------- files
@@ -220,9 +231,12 @@ struct Layer {
     const char* name;
     int maxParticles;
     double width, length, alpha;
+    double lit;      // how much sun/sky light brightens it (ambient and diffuse)
+    double emissive; // how much it glows by itself
+    float tint[3];
 };
 
-std::string particleBlock(const Layer& L, const std::string& mode, const Params& p)
+std::string particleBlock(const Layer& L, const std::string& mode)
 {
     std::ostringstream s;
     s.setf(std::ios::fixed);
@@ -236,12 +250,10 @@ std::string particleBlock(const Layer& L, const std::string& mode, const Params&
     s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t0.000000\n\t0.150000\t" << L.alpha << "\n\t0.750000\t"
       << L.alpha << "\n\t1.000000\t0.000000\nEND_KEYFRAME_TABLE\n";
     s << curve("LENGTH_CURVE", L.length);
-    // Lower ambient/diffuse: rain in darkness should be dim, not evenly white.
-    const double lit = std::min(std::max(p.particle_lit, 0.0f), 1.0f);
-    s << " DIFFUSE " << lit << "\n AMBIENT " << lit << "\n";
-    s << curve("EMISSIVE", p.particle_emissive);
-    s << "TINT\nINTERP_MODE LINEAR\n\t0.000000\t0.880000\t0.930000\t1.000000\n"
-         "\t1.000000\t0.880000\t0.930000\t1.000000\nEND_KEYFRAME_TABLE\n";
+    s << " DIFFUSE " << L.lit << "\n AMBIENT " << L.lit << "\n";
+    s << curve("EMISSIVE", L.emissive);
+    s << "TINT\nINTERP_MODE LINEAR\n\t0.000000\t" << L.tint[0] << "\t" << L.tint[1] << "\t" << L.tint[2]
+      << "\n\t1.000000\t" << L.tint[0] << "\t" << L.tint[1] << "\t" << L.tint[2] << "\nEND_KEYFRAME_TABLE\n";
     s << curve("GRAVITY_CURVE", 0) << curve("TURBULENCE", 0) << curve("DRAG_CURVE", 0) << curve("SPIN_CURVE", 0);
     s << curve("ELASTICITY", 1);
     s << " COLLISION_MODE NONE\nEND_PARTICLE\n";
@@ -249,7 +261,7 @@ std::string particleBlock(const Layer& L, const std::string& mode, const Params&
 }
 
 // A box of half-size b around the emitter with an empty core of half-size c,
-// split into six slabs (each a sub-emitter with its share of the rate).
+// split into six slabs.
 struct Slab {
     double x0, x1, y0, y1, z0, z1;
     double volume() const { return (x1 - x0) * (y1 - y0) * (z1 - z0); }
@@ -268,10 +280,10 @@ std::vector<Slab> hollowBox(double b, double c)
 
 // Emitters for one layer, one per slab, each with a single sub-emitter (the
 // layout X-Plane's own files use; several sub-emitters in one emitter crashed
-// X-Plane 12.4). rateShare = this layer's share of the total rate the dataref
-// gives. Adds the matching EMITTER lines for the OBJ to objLines.
-std::string emitters(const char* prefix, int type, double box, double core, double life, double rateShare,
-                     std::string& objLines)
+// X-Plane 12.4). rateShare = this layer's share of the rate the system's rate
+// dataref gives. Adds the matching EMITTER lines for the OBJ to objLines.
+std::string emitters(const std::string& prefix, int type, double box, double core, double life, double rateShare,
+                     const std::string refs[3], std::string& objLines)
 {
     std::ostringstream s;
     s.setf(std::ios::fixed);
@@ -282,11 +294,11 @@ std::string emitters(const char* prefix, int type, double box, double core, doub
     int i = 0;
     for (const Slab& sl : slabs) {
         const double share = rateShare * sl.volume() / total;
-        const std::string name = std::string(prefix) + "_" + std::to_string(i++);
+        const std::string name = prefix + "_" + std::to_string(i++);
         objLines += "EMITTER " + name + " 0 0 0 0 0 0\n";
         s << "EMITTER\n NAME " << name << "\n EMIT_MODE STREAM\n";
         s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
-        // Slot 1: total particles per second (dataref), scaled to this slab.
+        // Slot 1: particles per second (dataref), scaled to this slab.
         s << range("EMIT_RATE", 0, 0, 1, 200000, 200000 * share, 200000 * share);
         // Slot 2: speed (m/s); each drop 12% slower or faster.
         s << range("INITIAL_SPEED", 0, 0, 2, 200, 176, 224);
@@ -295,56 +307,104 @@ std::string emitters(const char* prefix, int type, double box, double core, doub
         s << range("INITIAL_HEADING", -4, 4) << range("INITIAL_PITCH", -4, 4);
         s << range("DX", sl.x0, sl.x1) << range("DY", sl.y0, sl.y1) << range("DZ", sl.z0, sl.z1);
         s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
-        // Drop to drop variety in width and brightness.
-        s << range("INITIAL_SIZE", 0.6, 1.4) << range("INITIAL_ALPHA", 0.35, 1.0);
+        s << range("INITIAL_SIZE", 0.6, 1.4);
+        // Slot 3: opacity multiplier (dataref), with drop to drop variety.
+        s << range("INITIAL_ALPHA", 0, 0, 3, 1, 0.35, 1.0);
         s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
         s << "END_SUB_EMITTER\n";
-        s << "DATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
+        s << "DATAREFS 4\nDREF \nDREF " << refs[0] << "\nDREF " << refs[1] << "\nDREF " << refs[2]
+          << "\nEND_EMITTER\n";
     }
     return s.str();
 }
 
-int maxFor(float count) { return std::min(kMaxParticles, std::max(100, static_cast<int>(count * 1.25f))); }
+int maxFor(double count) { return std::min(kMaxParticles, std::max(50, static_cast<int>(count * 1.25))); }
+
+std::string pssHeader(const std::string& tex) { return "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " + tex + "\n"; }
+const char* kPssFooter = " TEX_CELLS_X 1\n TEX_CELLS_Y 1\nDATAREFS 0\nEND_PARTICLE_SYSTEM\n";
+
+double clampd(double v, double lo, double hi) { return std::min(std::max(v, lo), hi); }
 
 } // namespace
 
-bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, const Params& p)
+std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, std::string& objLines)
 {
     const std::string mode = billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
-    const float nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
-    const double total = std::max(nearCount + farCount, 1.0f);
+    const double nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
+    const double total = std::max(nearCount + farCount, 1.0);
+    const double lit = clampd(p.particle_lit, 0, 1);
 
-    const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha};
+    const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha,
+                         lit, p.particle_emissive, {0.88f, 0.93f, 1.0f}};
     const Layer farL = {"rain_far", maxFor(farCount), p.particle_far_width_m, p.particle_far_length,
-                        p.particle_far_alpha};
+                        p.particle_far_alpha, lit, p.particle_emissive, {0.88f, 0.93f, 1.0f}};
 
-    std::ostringstream s;
-    s << "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " << base << ".png\n";
-    s << particleBlock(nearL, mode, p) << particleBlock(farL, mode, p);
-    std::string objLines;
-    s << emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, objLines);
+    std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
+    s += emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, main_.refNames, objLines);
     // The far layer starts outside the near layer's box.
-    s << emitters("rain_far", 1, farBox, nearBox, life, farCount / total, objLines);
-    s << " TEX_CELLS_X 1\n TEX_CELLS_Y 1\nDATAREFS 0\nEND_PARTICLE_SYSTEM\n";
+    s += emitters("rain_far", 1, farBox, nearBox, life, farCount / total, main_.refNames, objLines);
+    return s + kPssFooter;
+}
 
-    std::ostringstream o;
-    o << "I\n800\nOBJ\n\nTEXTURE \nPARTICLE_SYSTEM " << base << ".pss\nPOINT_COUNTS 0 0 0 0\n\n"
-      << objLines;
-
-    const std::string pss = dir + base + ".pss", objPath = dir + base + ".obj";
-    std::ofstream ps(fs::u8path(pss), std::ios::trunc), os(fs::u8path(objPath), std::ios::trunc);
-    ps << s.str();
-    os << o.str();
-    const bool ok = writeStreakTexture(dir + base + ".png") && static_cast<bool>(ps) && static_cast<bool>(os);
-    files_[0] = objPath;
-    files_[1] = pss;
-    return ok;
+std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, const Segment& seg,
+                                     std::string& objLines)
+{
+    const std::string mode = billboardMode();
+    const double life = std::max(p.particle_life_s, 0.1f);
+    const double vol = std::pow(2.0 * seg.h, 3.0);
+    const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f);
+    // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
+    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
+                     {p.light_color_r, p.light_color_g, p.light_color_b}};
+    const System& s = beams_[&seg - segments_.data()];
+    return pssHeader(tex) + particleBlock(L, mode) + emitters("beam", 0, seg.h, 0, life, 1.0, s.refNames, objLines) +
+           kPssFooter;
 }
 
 // ------------------------------------------------------------- lifetime
+
+bool ParticleRain::load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
+                        const std::string& objLines)
+{
+    std::ofstream ps(fs::u8path(dir + base + ".pss"), std::ios::trunc);
+    std::ofstream os(fs::u8path(dir + base + ".obj"), std::ios::trunc);
+    ps << pss;
+    os << "I\n800\nOBJ\n\nTEXTURE \nPARTICLE_SYSTEM " << base << ".pss\nPOINT_COUNTS 0 0 0 0\n\n" << objLines;
+    ps.close();
+    os.close();
+    if (!ps || !os) {
+        xppLog("Could not write %s%s.obj/.pss", dir.c_str(), base.c_str());
+        return false;
+    }
+
+    // XPLMLoadObject wants a path relative to the X-Plane folder.
+    char sys[2048] = {0};
+    XPLMGetSystemPath(sys);
+    std::string rel = dir + base + ".obj";
+    const std::string root = sys;
+    if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
+    s.obj = XPLMLoadObject(rel.c_str());
+    if (!s.obj) {
+        xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
+        return false;
+    }
+    const char* refs[] = {s.refNames[0].c_str(), s.refNames[1].c_str(), s.refNames[2].c_str(), nullptr};
+    s.inst = XPLMCreateInstance(s.obj, refs);
+    if (!s.inst) xppLog("X-Plane could not create an instance of %s", rel.c_str());
+    return s.inst != nullptr;
+}
+
+void ParticleRain::unload(System& s)
+{
+    if (s.inst) XPLMDestroyInstance(s.inst);
+    if (s.obj) XPLMUnloadObject(s.obj);
+    s.inst = nullptr;
+    s.obj = nullptr;
+    for (float& v : s.values) v = 0;
+}
 
 void ParticleRain::start(const std::string& pluginDir, const Params& p, bool retry)
 {
@@ -359,9 +419,9 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     std::error_code ec;
     fs::create_directories(fs::u8path(dir), ec);
 
-    // Crash guard: this marker exists only while X-Plane loads our particle
-    // files. If it is still there at start, that load crashed the sim, so
-    // don't try again unless the user asks.
+    // Crash guard: this marker exists only while X-Plane loads and first runs
+    // our particle files. If it is still there at start, that crashed the sim,
+    // so don't try again unless the user asks.
     const fs::path marker = fs::u8path(dir + "loading.marker");
     if (fs::exists(marker, ec) && !retry) {
         xppLog("Particle rain NOT loaded: loading it crashed X-Plane last time. Change the particle settings, "
@@ -369,35 +429,56 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
         return;
     }
     // Old generated files. X-Plane caches files by path, so every start uses
-    // a new name.
+    // new names.
     for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
         if (it->path().filename().u8string().rfind("rain_", 0) == 0) fs::remove(it->path(), ec);
     }
     static unsigned counter = 0;
-    const std::string base =
+    const std::string gen =
         "rain_" + std::to_string(static_cast<unsigned long>(std::time(nullptr)) % 100000) + "_" + std::to_string(++counter);
-    if (!writeFiles(dir, base, p)) {
-        xppLog("Could not write the particle files to %s", dir.c_str());
+    const std::string tex = gen + ".png";
+    if (!writeStreakTexture(dir + tex)) {
+        xppLog("Could not write the particle texture to %s", dir.c_str());
         return;
     }
 
-    // XPLMLoadObject wants a path relative to the X-Plane folder.
-    char sys[2048] = {0};
-    XPLMGetSystemPath(sys);
-    std::string rel = files_[0];
-    const std::string root = sys;
-    if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
-    { std::ofstream(marker) << "XPParticles was loading " << rel << "\n"; }
+    // Near-layer density, which the beam rain matches.
+    const double nearBox = std::max(p.particle_box_m, 1.0f), core = clampd(p.particle_core_m, 0, nearBox * 0.9);
+    mainDensity_ = std::max(p.particle_count, 0.0f) / (std::pow(2 * nearBox, 3.0) - std::pow(2 * core, 3.0));
+
+    // Beam segments: cubes along each light's beam, each as wide as the beam
+    // there, out to beam_length_m.
+    segments_.clear();
+    if (p.beam_rain != 0) {
+        const float outer[FrameState::kNumBeams] = {p.landing_l_outer_deg, p.landing_r_outer_deg, p.taxi_outer_deg};
+        const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
+        for (int b = 0; b < FrameState::kNumBeams; ++b) {
+            if (power[b] <= 0) continue;
+            const double t = std::tan(clampd(outer[b], 2, 40) * 3.14159265358979 / 180.0);
+            double d = 1.5;
+            for (int n = 0; n < 8 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
+                const double h = std::max(0.4, d * t / (1.0 - t));
+                segments_.push_back({b, d + h, h});
+                d += 2 * h;
+            }
+        }
+    }
+
+    { std::ofstream(marker) << "XPParticles was loading " << dir << gen << "\n"; }
     marker_ = marker.u8string();
     framesSinceLoad_ = 0;
-    obj_ = XPLMLoadObject(rel.c_str());
-    if (!obj_) {
-        xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
-        return;
+
+    std::string objLines;
+    const std::string mainPss = mainSystem(tex, p, objLines);
+    if (!load(main_, dir, gen + "_main", mainPss, objLines)) return;
+    int beamsLoaded = 0;
+    for (size_t i = 0; i < segments_.size(); ++i) {
+        std::string lines;
+        const std::string pss = beamSystem(tex, p, segments_[i], lines);
+        if (load(beams_[i], dir, gen + "_beam" + std::to_string(i), pss, lines)) ++beamsLoaded;
     }
-    const char* refs[] = {kRateRef, kSpeedRef, nullptr};
-    inst_ = XPLMCreateInstance(obj_, refs);
-    xppLog("Particle rain loaded from %s%s", rel.c_str(), inst_ ? "" : " (but the instance failed)");
+    xppLog("Particle rain loaded (%s), plus %d of %d light beam segments", gen.c_str(), beamsLoaded,
+           static_cast<int>(segments_.size()));
     lastState_ = -1;
 }
 
@@ -409,16 +490,32 @@ void ParticleRain::stop()
         fs::remove(fs::u8path(marker_), ec);
         marker_.clear();
     }
-    if (inst_) XPLMDestroyInstance(inst_);
-    if (obj_) XPLMUnloadObject(obj_);
-    inst_ = nullptr;
-    obj_ = nullptr;
-    rate = speed = 0;
+    unload(main_);
+    for (System& s : beams_) unload(s);
+}
+
+// Positions a system's instance at pos, with its forward axis (-z, which the
+// emitters fire along) pointing along u, and hands it its dataref values.
+void ParticleRain::place(System& s, const Vec3& pos, const Vec3& u)
+{
+    if (!s.inst) return;
+    XPLMDrawInfo_t di = {};
+    di.structSize = sizeof(di);
+    const double h = std::sqrt(u.x * u.x + u.z * u.z);
+    if (h + std::fabs(u.y) > 1e-3) {
+        di.heading = static_cast<float>(std::atan2(u.x, -u.z) * kRadToDeg);
+        di.pitch = static_cast<float>(std::atan2(u.y, h) * kRadToDeg);
+    }
+    di.x = static_cast<float>(pos.x);
+    di.y = static_cast<float>(pos.y);
+    di.z = static_cast<float>(pos.z);
+    XPLMInstanceSetPosition(s.inst, &di, s.values);
 }
 
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
-    if (!inst_) return;
+    if (!main_.inst) return;
+    float& rate = main_.values[0];
     // Running fine for a while (including emitting, if it rains): not a crash.
     if (!marker_.empty() && ++framesSinceLoad_ > 600 && rate > 0) {
         std::error_code ec;
@@ -427,41 +524,55 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     }
 
     const float life = std::max(p.particle_life_s, 0.1f);
+    const float precip = p.enabled != 0 ? f.precip : 0.0f;
     const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles)) +
                         std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
-    rate = p.enabled != 0 ? f.precip * count / life : 0.0f;
 
     // Particle velocity in the world: falling and drifting with the wind,
     // plus a share of the camera's reverse velocity so that streaks line up
     // with the flight path (radiating from ahead) rather than vertical.
     const double k = std::max(p.streak_align, 0.0f);
-    Vec3 u = {f.wind.x - k * f.cameraVel.x, f.wind.y - f.fallSpeed - k * f.cameraVel.y,
-              f.wind.z - k * f.cameraVel.z};
-    const double len = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
-    speed = static_cast<float>(len);
+    const Vec3 u = {f.wind.x - k * f.cameraVel.x, f.wind.y - f.fallSpeed - k * f.cameraVel.y,
+                    f.wind.z - k * f.cameraVel.z};
+    const float speed = static_cast<float>(std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z));
 
-    // Point the object's forward axis (-z) along u; the emitter fires forward.
-    XPLMDrawInfo_t di = {};
-    di.structSize = sizeof(di);
-    if (len > 1e-3) {
-        di.heading = static_cast<float>(std::atan2(u.x, -u.z) * kRadToDeg);
-        di.pitch = static_cast<float>(std::atan2(u.y, std::sqrt(u.x * u.x + u.z * u.z)) * kRadToDeg);
-    }
+    // --- Main rain: lit by the sky; at night only particle_night_visibility
+    // of it shows (X-Plane does not light particles with lamps).
+    const float night = std::min(std::max(p.particle_night_visibility, 0.0f), 1.0f);
+    rate = precip * count / life;
+    main_.values[1] = speed;
+    main_.values[2] = night + (1.0f - night) * f.daylight;
     // Centre the spawn box a little ahead of the camera, where rain will be.
     const double v = std::sqrt(f.cameraVel.x * f.cameraVel.x + f.cameraVel.y * f.cameraVel.y +
                                f.cameraVel.z * f.cameraVel.z);
     const double ahead = v > 1.0 ? 0.6 * std::max(p.particle_box_m, 1.0f) / v : 0.0;
-    di.x = static_cast<float>(f.camera.x + f.cameraVel.x * ahead);
-    di.y = static_cast<float>(f.camera.y + f.cameraVel.y * ahead);
-    di.z = static_cast<float>(f.camera.z + f.cameraVel.z * ahead);
+    place(main_, {f.camera.x + f.cameraVel.x * ahead, f.camera.y + f.cameraVel.y * ahead,
+                  f.camera.z + f.cameraVel.z * ahead},
+          u);
 
-    const float values[] = {rate, speed};
-    XPLMInstanceSetPosition(inst_, &di, values);
+    // --- Rain in the aircraft's light beams: glows by itself, as bright as
+    // the light is on, fading with distance; hardly visible in daylight.
+    const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
+    const double falloff = std::max(p.beam_falloff_m, 1.0f);
+    for (size_t i = 0; i < segments_.size(); ++i) {
+        const Segment& sg = segments_[i];
+        const FrameState::Beam& B = f.beams[sg.beam];
+        const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
+                               (1.0f - 0.85f * f.daylight);
+        System& s = beams_[i];
+        const double vol = std::pow(2.0 * sg.h, 3.0);
+        s.values[0] = strength > 0.01f
+                          ? static_cast<float>(precip * mainDensity_ * vol * std::max(p.beam_density, 0.0f) / life)
+                          : 0.0f;
+        s.values[1] = speed;
+        s.values[2] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
+        place(s, {B.pos.x + B.dir.x * sg.d, B.pos.y + B.dir.y * sg.d, B.pos.z + B.dir.z * sg.d}, u);
+    }
 
     const int state = rate > 0 ? 1 : 0;
     if (state != lastState_) {
         lastState_ = state;
-        xppLog("Particle rain: %s (rate %.0f/s, speed %.1f m/s, precipitation %.2f)",
-               state ? "emitting" : "idle", rate, speed, f.precip);
+        xppLog("Particle rain: %s (rate %.0f/s, speed %.1f m/s, precipitation %.2f, opacity x%.2f)",
+               state ? "emitting" : "idle", rate, speed, f.precip, main_.values[2]);
     }
 }

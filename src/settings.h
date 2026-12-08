@@ -16,20 +16,26 @@
     X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
     X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
     X(particle_rain, 1.0f, "1 = rain with X-Plane's own particle system (XP12), 0 = off")                 \
-    X(particle_count, 12000.0f, "Near layer: particles at full precipitation (max 16000)")             \
+    X(particle_count, 16000.0f, "Near layer: particles at full precipitation (max 16000)")             \
     X(particle_box_m, 10.0f, "Near layer: particles start within this distance of the camera (m)")    \
     X(particle_core_m, 2.0f, "No particles start closer than this to the camera (m)")                 \
-    X(particle_width_m, 0.008f, "Near layer: streak width (m); below ~0.006 streaks vanish")           \
-    X(particle_length, 0.2f, "Near layer: streak length (1 = about 4x longer than 0.25)")              \
-    X(particle_alpha, 0.2f, "Near layer: streak opacity 0..1")                                         \
-    X(particle_far_count, 14000.0f, "Far layer (distant veil): particles at full precipitation (max 16000)") \
+    X(particle_width_m, 0.007f, "Near layer: streak width (m); below ~0.006 streaks vanish")           \
+    X(particle_length, 0.03f, "Near layer: streak length, roughly seconds of fall (motion blur)")              \
+    X(particle_alpha, 0.14f, "Near layer: streak opacity 0..1")                                         \
+    X(particle_far_count, 16000.0f, "Far layer (distant veil): particles at full precipitation (max 16000)") \
     X(particle_far_box_m, 35.0f, "Far layer: extends this far from the camera (m)")                   \
-    X(particle_far_width_m, 0.025f, "Far layer: streak width (m); wider so distant drops show")        \
-    X(particle_far_length, 0.5f, "Far layer: streak length")                                           \
-    X(particle_far_alpha, 0.1f, "Far layer: streak opacity 0..1")                                      \
+    X(particle_far_width_m, 0.022f, "Far layer: streak width (m); wider so distant drops show")        \
+    X(particle_far_length, 0.05f, "Far layer: streak length")                                           \
+    X(particle_far_alpha, 0.08f, "Far layer: streak opacity 0..1")                                      \
     X(particle_life_s, 1.0f, "How long each particle lives (s); shorter = denser near the camera")       \
-    X(particle_lit, 0.5f, "How much scene light (sun, sky, ambient) brightens rain, 0..1")            \
-    X(particle_emissive, 0.02f, "How much streaks glow by themselves (visible at night without lights)") \
+    X(particle_lit, 0.25f, "How much scene light (sun, sky, ambient) brightens rain, 0..1")            \
+    X(particle_emissive, 0.01f, "How much streaks glow by themselves (visible at night without lights)") \
+    X(particle_night_visibility, 0.3f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
+    X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
+    X(beam_alpha, 0.35f, "Opacity of rain in the light beams 0..1")                                    \
+    X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \
+    X(beam_length_m, 30.0f, "How far along each beam rain is lit (m)")                                \
+    X(beam_falloff_m, 15.0f, "Beam rain is half as bright at this distance from the light (m)")       \
     X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \
