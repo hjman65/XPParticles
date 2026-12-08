@@ -1,0 +1,86 @@
+// Everything the renderer needs from the sim, gathered once per frame.
+#pragma once
+
+#include "settings.h"
+
+#include "XPLMDataAccess.h"
+
+#include <initializer_list>
+
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+};
+
+// A dataref looked up by the first name that exists, read as a single number
+// whatever its type (arrays read as their maximum element).
+class DataRef {
+public:
+    bool find(std::initializer_list<const char*> names);
+    bool valid() const { return ref_ != nullptr; }
+    const char* name() const { return name_; }
+    double get(double fallback = 0.0) const;
+    void set(double v) const;
+    int getFloats(float* out, int count) const; // for float-array datarefs
+    int getInts(int* out, int count) const;     // for int-array datarefs
+
+private:
+    XPLMDataRef ref_ = nullptr;
+    XPLMDataTypeID types_ = 0;
+    const char* name_ = "";
+};
+
+struct SpotLight {
+    Vec3 pos;           // OpenGL local coordinates (m)
+    Vec3 dir;           // unit vector, local coordinates
+    float cosInner = 1; // full brightness inside this
+    float cosOuter = 1; // zero brightness outside this
+    float power = 0;    // already multiplied by the switch/brightness ratio
+};
+
+struct FrameState {
+    float precip = 0;  // 0..1 precipitation amount
+    float snowMix = 0; // 0 = rain, 1 = snow
+    float fallSpeed = 0;
+
+    Vec3 wind;          // air-mass velocity, local coords (m/s)
+    Vec3 cameraVel;     // smoothed camera velocity, local coords (m/s)
+    Vec3 windOffset;    // integrated wind drift (m), unbounded
+    double fallOffset = 0; // integrated fall distance (m), unbounded
+    float animTime = 0; // seconds, wraps; drives snow flutter
+
+    float daylight = 0; // 0 night .. 1 full day
+
+    static const int kMaxLights = 4;
+    SpotLight lights[kMaxLights];
+    int numLights = 0;
+
+    // Debug values (exposed as read-only datarefs)
+    float dbgLanding = 0, dbgTaxi = 0, dbgTempC = 0;
+};
+
+class SimState {
+public:
+    void init();
+    // Updates the frame state; cheap to call multiple times per frame (only
+    // the first call in each sim cycle does work).
+    const FrameState& update(const Params& p);
+    const FrameState& frame() const { return f_; }
+
+    // View datarefs, read inside the draw callback.
+    DataRef modelview, projection, viewport, reverseZ;
+
+private:
+    FrameState f_;
+    int lastCycle_ = -1;
+    double lastTime_ = -1;
+    Vec3 lastCam_;
+    bool haveLastCam_ = false;
+
+    DataRef precip_, rainPercent_, temp_;
+    DataRef windX_, windY_, windZ_;
+    DataRef planeX_, planeY_, planeZ_, planeVX_, planeVY_, planeVZ_;
+    DataRef psi_, theta_, phi_;
+    DataRef camX_, camY_, camZ_;
+    DataRef sunPitch_, paused_;
+    DataRef landingRatio_, landingSwitch_, taxiRatio_, taxiSwitch_;
+};

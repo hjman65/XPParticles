@@ -1,0 +1,83 @@
+// Tunable parameters.
+//
+// Every parameter is:
+//   * loaded from / saved to XPParticles.ini (key = value),
+//   * published as a writable dataref "xpparticles/<key>" so it can be tuned
+//     live in the sim with DataRefTool / DataRefEditor.
+#pragma once
+
+#include <string>
+#include <vector>
+
+// X(name, default, help)
+#define XPP_PARAMS(X)                                                                                  \
+    X(enabled, 1.0f, "1 = draw XPParticles precipitation, 0 = off")                                    \
+    X(force_precip, -1.0f, "-1 = follow X-Plane weather; 0..1 = force this precipitation amount")      \
+    X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
+    X(brightness, 3.0f, "Overall brightness multiplier for all particles")                             \
+    X(ambient_gain, 1.0f, "How visible precipitation is from daylight/sky light alone")                \
+    X(light_gain, 1.0f, "How strongly landing/taxi lights light up precipitation")                     \
+    X(exposure_ms, 12.0f, "Eye 'shutter time' in ms: streak length = relative speed x this")           \
+    X(count_near, 40000.0f, "Max particles in the near layer (at full precipitation, max 65536)")      \
+    X(count_far, 40000.0f, "Max particles in the far layer (at full precipitation, max 65536)")        \
+    X(near_box_m, 14.0f, "Size of the near particle volume around the camera (m)")                     \
+    X(far_box_m, 50.0f, "Size of the far particle volume around the camera (m)")                       \
+    X(drop_size_mm, 2.0f, "Average raindrop diameter (mm)")                                            \
+    X(snow_size_mm, 8.0f, "Average snowflake diameter (mm)")                                           \
+    X(rain_fall_mps, 7.0f, "Raindrop fall speed in heavy rain (m/s); light rain falls slower")         \
+    X(snow_fall_mps, 1.2f, "Snowflake fall speed (m/s)")                                               \
+    X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
+    X(rain_opacity, 0.15f, "How much a raindrop darkens what is behind it (0..1)")                     \
+    X(snow_opacity, 0.85f, "How much a snowflake hides what is behind it (0..1)")                      \
+    X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
+    X(light_color_r, 1.0f, "Aircraft light color, red")                                                \
+    X(light_color_g, 0.95f, "Aircraft light color, green")                                             \
+    X(light_color_b, 0.85f, "Aircraft light color, blue")                                              \
+    XPP_LIGHT_PARAMS(X, landing_l, -2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 500.0f)              \
+    XPP_LIGHT_PARAMS(X, landing_r, 2.5f, -0.6f, -2.0f, 2.5f, 0.0f, 5.0f, 13.0f, 500.0f)               \
+    XPP_LIGHT_PARAMS(X, taxi, 0.0f, -1.2f, -3.0f, 8.0f, 0.0f, 12.0f, 30.0f, 250.0f)
+
+// One spotlight. Position is in aircraft coordinates relative to the CG:
+// x = right, y = up, z = aft (so forward is negative z). Angles in degrees.
+#define XPP_LIGHT_PARAMS(X, n, x, y, z, pitch, yaw, inner, outer, power)              \
+    X(n##_x, x, "Light position, metres right of CG")                                  \
+    X(n##_y, y, "Light position, metres above CG")                                     \
+    X(n##_z, z, "Light position, metres aft of CG (negative = forward)")               \
+    X(n##_pitch_down, pitch, "Light aim, degrees below the aircraft's nose line")      \
+    X(n##_yaw, yaw, "Light aim, degrees to the right of the nose")                     \
+    X(n##_inner_deg, inner, "Beam half-angle at full brightness (deg)")                \
+    X(n##_outer_deg, outer, "Beam half-angle where light fades to zero (deg)")         \
+    X(n##_power, power, "Light strength")
+
+struct Params {
+#define XPP_FIELD(name, def, help) float name = def;
+    XPP_PARAMS(XPP_FIELD)
+#undef XPP_FIELD
+};
+
+struct ParamInfo {
+    const char* key;
+    float Params::*member;
+    float def;
+    const char* help;
+};
+
+// A sim dataref XPParticles sets while it is enabled (and restores afterwards),
+// e.g. to switch off X-Plane's own rain particles. Configured in the ini as
+//   override sim/some/dataref = 0
+struct DatarefOverride {
+    std::string name;
+    float value = 0.0f;
+};
+
+class Settings {
+public:
+    Params p;
+    std::vector<DatarefOverride> overrides;
+
+    static const std::vector<ParamInfo>& table();
+
+    void resetToDefaults();
+    bool load(const std::string& path);
+    bool save(const std::string& path) const;
+};
