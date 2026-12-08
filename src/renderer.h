@@ -45,7 +45,7 @@ private:
     struct Uniforms {
         GLint mv, proj, viewport, phase, fall, box, fade, hole;
         GLint wind, camVel, fallSpeed, exposure, dropSize, time, snow, flutter;
-        GLint numLights, lightPos, lightDir, lightColor, brightness, ambientGain;
+        GLint numLights, lightPos, lightDir, lightColor, brightness, ambientGain, streakFade;
         GLint scene, sceneOk, sceneMaxLod, autoScale, unitScale, skyLum, sceneRefLum;
     } u_ = {};
 };

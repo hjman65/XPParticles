@@ -59,6 +59,7 @@ uniform vec4 uLightDir[4];   // xyz: direction; w: cos(outer)
 uniform vec4 uLightColor[4]; // rgb: color; w: cos(inner)
 uniform float uBrightness;
 uniform float uAmbientGain;
+uniform float uStreakFade; // px
 
 // Brightness matching. Lighting is computed in real units (cd/m2) and
 // converted to X-Plane's colour units with k. With auto scale, k is measured
@@ -167,12 +168,12 @@ void main()
         bg = vec3(uSkyLum * 0.3 * k);
     }
 
-    // --- Daylight. A raindrop is a tiny lens: it shows a compressed image of
-    // its surroundings, mostly the bright sky. So rain looks a little lighter
-    // than dark backgrounds and nearly vanishes against bright ones. Snow is
-    // a white diffuse reflector.
+    // --- Daylight. A raindrop is clear: it mostly shows what is behind it,
+    // with a little sky refracted in. So in daylight rain is close to
+    // invisible against the sky and only a faint texture against dark ground.
+    // Snow is a white diffuse reflector.
     vec3 skyRad = uSkyLum * k * SKY_TINT;
-    vec3 rainAmb = mix(bg, skyRad, 0.6);
+    vec3 rainAmb = mix(bg, skyRad, 0.25);
     vec3 snowAmb = skyRad * 0.8;
     vec3 col = mix(rainAmb, snowAmb, uSnow) * uAmbientGain;
 
@@ -186,8 +187,10 @@ void main()
         vec3 l = lv / max(ld, 1e-3);
         float cone = smoothstep(uLightDir[i].w, uLightColor[i].w, dot(l, uLightDir[i].xyz));
         float c = dot(l, toCam);
-        // Water drops: strong forward peak plus a back-reflection (glint) lobe.
-        float phRain = 0.55 * hg(0.8, c) + 0.30 * hg(-0.6, c) + 0.15 / (4.0 * PI);
+        // Water drops send most light forward, away from the light. Only a
+        // small glint comes back toward it (about 0.045 per steradian straight
+        // back, as measured for rain), so rain lit from behind you is subtle.
+        float phRain = 0.90 * hg(0.8, c) + 0.05 * hg(-0.6, c) + 0.05 / (4.0 * PI);
         // Snow: brighter, broader scattering.
         float phSnow = 2.5 * (0.5 * hg(0.5, c) + 0.5 / (4.0 * PI));
         float illum = uLightPos[i].w * cone / (ld * ld + 0.5);
@@ -196,7 +199,11 @@ void main()
 
     // Drops cover only a fraction of each pixel along their streak; within
     // that fraction they replace the background with their own light.
-    float amount = clamp(energy * fade, 0.0, 1.0);
+    // Drops that sweep across the view too fast are not registered by the eye
+    // at all, which removes the long lines radiating from the centre (the
+    // "warp" look) that nearby drops would otherwise draw at speed.
+    float sweep = len / max(uStreakFade, 1.0);
+    float amount = clamp(energy * fade / (1.0 + sweep * sweep), 0.0, 1.0);
     vColor = vec4(col * uBrightness * amount, amount);
     if (amount < 1.0 / 1024.0) { cull(); return; }
 
@@ -338,6 +345,7 @@ bool Renderer::buildProgram()
     u_.lightColor = loc("uLightColor");
     u_.brightness = loc("uBrightness");
     u_.ambientGain = loc("uAmbientGain");
+    u_.streakFade = loc("uStreakFade");
     u_.scene = loc("uScene");
     u_.sceneOk = loc("uSceneOk");
     u_.sceneMaxLod = loc("uSceneMaxLod");
@@ -592,6 +600,7 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     xglUniform4fv(u_.lightColor, FrameState::kMaxLights, lightColor);
     xglUniform1f(u_.brightness, p.brightness);
     xglUniform1f(u_.ambientGain, p.ambient_gain);
+    xglUniform1f(u_.streakFade, p.streak_fade_px * (static_cast<float>(vp[3]) / 1080.0f));
     xglUniform1i(u_.scene, 0);
     xglUniform1i(u_.sceneOk, haveScene ? 1 : 0);
     xglUniform1f(u_.sceneMaxLod, static_cast<float>(kSceneLevels - 1));
