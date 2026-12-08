@@ -235,6 +235,7 @@ struct Layer {
     double emissive; // how much it glows by itself
     float tint[3];
     bool additive;   // ADD: only adds light (clear drops glinting); else BLEND (covers what's behind)
+    bool collide;    // die on hitting things (the aircraft), so rain stays outside
 };
 
 std::string particleBlock(const Layer& L, const std::string& mode)
@@ -258,12 +259,14 @@ std::string particleBlock(const Layer& L, const std::string& mode)
       << "\n\t1.000000\t" << L.tint[0] << "\t" << L.tint[1] << "\t" << L.tint[2] << "\nEND_KEYFRAME_TABLE\n";
     s << curve("GRAVITY_CURVE", 0) << curve("TURBULENCE", 0) << curve("DRAG_CURVE", 0) << curve("SPIN_CURVE", 0);
     s << curve("ELASTICITY", 1);
-    s << " COLLISION_MODE NONE\nEND_PARTICLE\n";
+    s << " COLLISION_MODE " << (L.collide ? "DIE" : "NONE") << "\nEND_PARTICLE\n";
     return s.str();
 }
 
 // A box of half-size b around the emitter with an empty core of half-size c,
-// split into six slabs.
+// split into slabs. Particles move along -z (the object faces the way the
+// rain moves), so the slab upstream of the core (+z) is left out: nothing
+// starts where it would then travel through the core, i.e. past the camera.
 struct Slab {
     double x0, x1, y0, y1, z0, z1;
     double volume() const { return (x1 - x0) * (y1 - y0) * (z1 - z0); }
@@ -276,7 +279,7 @@ std::vector<Slab> hollowBox(double b, double c)
     return {
         {c, b, -b, b, -b, b},   {-b, -c, -b, b, -b, b},  // right, left
         {-c, c, c, b, -b, b},   {-c, c, -b, -c, -b, b},  // top, bottom
-        {-c, c, -c, c, c, b},   {-c, c, -c, c, -b, -c},  // back, front
+        {-c, c, -c, c, -b, -c},                         // front (downstream)
     };
 }
 
@@ -341,11 +344,12 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
     // Rain is clear: greyish, and by default added as light rather than painted over the scene.
     const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
     const bool additive = p.particle_additive != 0;
+    const bool collide = p.particle_collision != 0;
 
     const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha,
-                         lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
+                         lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive, collide};
     const Layer farL = {"rain_far", maxFor(farCount), p.particle_far_width_m, p.particle_far_length,
-                        p.particle_far_alpha, lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
+                        p.particle_far_alpha, lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive, collide};
 
     std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
     s += emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, main_.refNames, objLines);
@@ -358,13 +362,14 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
                                      std::string& objLines)
 {
     const bool additive = p.particle_additive != 0;
+    const bool collide = p.particle_collision != 0;
     const std::string mode = billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double vol = std::pow(2.0 * seg.h, 3.0);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f);
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, collide};
     const System& s = beams_[&seg - segments_.data()];
     return pssHeader(tex) + particleBlock(L, mode) + emitters("beam", 0, seg.h, 0, life, 1.0, s.refNames, objLines) +
            kPssFooter;
