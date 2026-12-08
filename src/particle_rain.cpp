@@ -184,7 +184,8 @@ void ParticleRain::registerDatarefs()
                     "near_w", "near_y0", "near_y1", "far_side_rate", "far_below_rate", "far_above_rate", "far_w",
                     "far_y0", "far_y1"});
     for (int i = 0; i < kMaxSegments; ++i)
-        registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/", {"rate", "speed", "alpha"});
+        registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
+                       {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
 }
 
 void ParticleRain::unregisterDatarefs()
@@ -421,10 +422,12 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
-    const System& sys = beams_[&seg - segments_.data()];
-    const std::string cube = fixedRange(-seg.h, seg.h);
-    return pssHeader(tex) + particleBlock(L, mode) +
-           emitter("beam", 0, life, cube, cube, cube, false, sys.refNames, objLines) + kPssFooter;
+    // Same layout as a main layer (beam systems register the same first datarefs).
+    const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
+    const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
+                                           n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
+    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, seg.h, life, refs, objLines) +
+           kPssFooter;
 }
 
 // ------------------------------------------------------------- lifetime
@@ -635,10 +638,90 @@ void ParticleRain::place(System& s, const Vec3& pos, const Vec3& u)
     place(s, pos, psi, theta, 0);
 }
 
-// The main rain around the camera. Its object is turned so that z runs the
-// way the rain moves past the camera, and each layer leaves out a hole along
-// z: around the camera, and in cockpit and cabin views around the fuselage,
-// so no drop starts where it would pass you or fall inside the aircraft.
+namespace {
+
+// An orientation for a rain box: its z runs the way the rain moves relative
+// to the camera, so a hole along z keeps drops from passing somewhere. The
+// roll lines the fuselage up with the box's y (alongX = false) or x (true).
+struct BoxFrame {
+    double psi, theta, phi;
+    Vec3 X, Y, Z;
+};
+
+BoxFrame boxFrame(const FrameState& f, const Vec3& u, bool alongX)
+{
+    Vec3 r = sub(u, f.cameraVel);
+    if (len(r) < 0.1) r = {0, -1, 0};
+    const Vec3 F = scale(r, 1.0 / len(r));
+    const Vec3 fwd = scale(f.acfBack, -1);
+    BoxFrame b;
+    b.psi = std::hypot(F.x, F.z) > 1e-3 ? std::atan2(F.x, -F.z) * kRadToDeg : std::atan2(fwd.x, -fwd.z) * kRadToDeg;
+    b.theta = std::asin(clampd(F.y, -1, 1)) * kRadToDeg;
+    const Vec3 R0 = rotate(b.psi, b.theta, 0, {1, 0, 0}), U0 = rotate(b.psi, b.theta, 0, {0, 1, 0});
+    Vec3 a = sub(fwd, scale(F, dot(fwd, F)));
+    if (len(a) < 0.2) a = sub(Vec3{0, 1, 0}, scale(F, F.y));
+    // Rolled by phi, y = sin(phi) R0 + cos(phi) U0 and x = cos(phi) R0 - sin(phi) U0.
+    b.phi = len(a) < 1e-3 ? 0.0
+            : alongX    ? std::atan2(-dot(a, U0), dot(a, R0)) * kRadToDeg
+                        : std::atan2(dot(a, R0), dot(a, U0)) * kRadToDeg;
+    b.X = rotate(b.psi, b.theta, b.phi, {1, 0, 0});
+    b.Y = rotate(b.psi, b.theta, b.phi, {0, 1, 0});
+    b.Z = rotate(b.psi, b.theta, b.phi, {0, 0, 1});
+    return b;
+}
+
+// The fuselage's outline seen down a box's z, relative to point c.
+struct Outline {
+    double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+};
+
+Outline outline(const FrameState& f, const Fuselage& fu, const BoxFrame& b, const Vec3& c)
+{
+    Outline o;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (i & 1) ? fu.hw : -fu.hw),
+                                              add(scale(f.acfUp, (i & 2) ? fu.hh : -fu.hh),
+                                                  scale(f.acfBack, (i & 4) ? fu.hl : -fu.hl))));
+        const Vec3 d = sub(corner, c);
+        o.xmin = std::min(o.xmin, dot(d, b.X));
+        o.xmax = std::max(o.xmax, dot(d, b.X));
+        o.ymin = std::min(o.ymin, dot(d, b.Y));
+        o.ymax = std::max(o.ymax, dot(d, b.Y));
+    }
+    return o;
+}
+
+// Sets one layer's datarefs (see layerEmitters) for a box of half-size B with
+// the hole |x| < w, y0 < y < y1. rate = particles per second per m^3.
+void setLayer(float* v, int base, double B, double rate, double w, double y0, double y1)
+{
+    w = clampd(w, 0, B);
+    y0 = clampd(y0, -B, B);
+    y1 = clampd(y1, y0, B);
+    const double depth = 2 * B;
+    v[base] = static_cast<float>(rate * (B - w) * 2 * B * depth);
+    v[base + 1] = static_cast<float>(rate * 2 * w * (y0 + B) * depth);
+    v[base + 2] = static_cast<float>(rate * 2 * w * (B - y1) * depth);
+    v[base + 3] = static_cast<float>(w / B);
+    v[base + 4] = static_cast<float>((y0 + B) / (2 * B));
+    v[base + 5] = static_cast<float>((y1 + B) / (2 * B));
+}
+
+// The drops fly along u (in the world): the emitters get it in the box's
+// frame, as heading + 180 and pitch + 90.
+void setAim(float* v, const BoxFrame& b, const Vec3& u)
+{
+    const double ux = dot(u, b.X), uy = dot(u, b.Y), uz = dot(u, b.Z);
+    v[kHeading] = static_cast<float>(std::atan2(ux, -uz) * kRadToDeg + 180.0);
+    v[kPitch] = static_cast<float>(std::atan2(uy, std::hypot(ux, uz)) * kRadToDeg + 90.0);
+}
+
+} // namespace
+
+// The main rain around the camera: each layer leaves out a hole along the
+// way the rain moves past the camera, around the camera and, in cockpit and
+// cabin views, around the fuselage, so no drop starts where it would pass
+// you or fall inside the aircraft.
 void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale)
 {
     float* v = main_.values.data();
@@ -646,23 +729,7 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     const float night = std::min(std::max(p.particle_night_visibility, 0.0f), 1.0f);
     v[kAlpha] = night + (1.0f - night) * f.daylight;
 
-    // Motion of the drops relative to the camera: the axis of the hole.
-    Vec3 r = sub(u, f.cameraVel);
-    if (len(r) < 0.1) r = {0, -1, 0};
-    const Vec3 F = scale(r, 1.0 / len(r));
-    const Vec3 fwd = scale(f.acfBack, -1);
-    const double psi = std::hypot(F.x, F.z) > 1e-3 ? std::atan2(F.x, -F.z) * kRadToDeg
-                                                   : std::atan2(fwd.x, -fwd.z) * kRadToDeg;
-    const double theta = std::asin(clampd(F.y, -1, 1)) * kRadToDeg;
-    // Roll so that the object's y runs along the fuselage as seen down the
-    // hole, which keeps the hole around it narrow.
-    const Vec3 R0 = rotate(psi, theta, 0, {1, 0, 0}), U0 = rotate(psi, theta, 0, {0, 1, 0});
-    Vec3 yd = sub(fwd, scale(F, dot(fwd, F)));
-    if (len(yd) < 0.2) yd = sub(Vec3{0, 1, 0}, scale(F, F.y));
-    const double phi = len(yd) < 1e-3 ? 0.0 : std::atan2(dot(yd, R0), dot(yd, U0)) * kRadToDeg;
-    const Vec3 X = rotate(psi, theta, phi, {1, 0, 0}), Y = rotate(psi, theta, phi, {0, 1, 0}),
-               Z = rotate(psi, theta, phi, {0, 0, 1});
-
+    const BoxFrame b = boxFrame(f, u, false);
     const double nearB = std::max(p.particle_box_m, 1.0f);
     const double farB = std::max(p.particle_far_box_m, static_cast<float>(nearB) * 1.5f);
     const double c = clampd(p.particle_core_m, 0, nearB * 0.9);
@@ -672,24 +739,13 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     const Fuselage fu = fuselageOf(f, p);
     const bool inside = f.insideView && len(sub(f.camera, f.acfPos)) < fu.hl + 10;
     if (inside) {
-        // The fuselage's outline seen down the hole, relative to the camera.
-        double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
-        for (int i = 0; i < 8; ++i) {
-            const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (i & 1) ? fu.hw : -fu.hw),
-                                                  add(scale(f.acfUp, (i & 2) ? fu.hh : -fu.hh),
-                                                      scale(f.acfBack, (i & 4) ? fu.hl : -fu.hl))));
-            const Vec3 d = sub(corner, f.camera);
-            xmin = std::min(xmin, dot(d, X));
-            xmax = std::max(xmax, dot(d, X));
-            ymin = std::min(ymin, dot(d, Y));
-            ymax = std::max(ymax, dot(d, Y));
-        }
+        const Outline o = outline(f, fu, b, f.camera);
         // The hole is symmetric in x: centre the boxes on the fuselage there.
-        const double cx = 0.5 * (xmin + xmax);
-        origin = add(origin, scale(X, cx));
-        w = std::max(0.5 * (xmax - xmin), std::fabs(cx) + c);
-        y0 = std::min(ymin, -c);
-        y1 = std::max(ymax, c);
+        const double cx = 0.5 * (o.xmin + o.xmax);
+        origin = add(origin, scale(b.X, cx));
+        w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + c);
+        y0 = std::min(o.ymin, -c);
+        y1 = std::max(o.ymax, c);
     }
     if (static_cast<int>(inside) != lastInside_) {
         lastInside_ = inside;
@@ -702,33 +758,16 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     // When moving, centre the boxes a little ahead along the hole, where the
     // rain is coming from.
     const double speed = len(f.cameraVel);
-    if (speed > 1.0) origin = add(origin, scale(Z, dot(f.cameraVel, Z) * 0.6 * nearB / speed));
+    if (speed > 1.0) origin = add(origin, scale(b.Z, dot(f.cameraVel, b.Z) * 0.6 * nearB / speed));
 
-    auto layer = [&](int base, double B, double density, double lw, double ly0, double ly1) {
-        lw = clampd(lw, 0, B);
-        ly0 = clampd(ly0, -B, B);
-        ly1 = clampd(ly1, ly0, B);
-        const double depth = 2 * B;
-        v[base] = static_cast<float>(rateScale * density * (B - lw) * 2 * B * depth);
-        v[base + 1] = static_cast<float>(rateScale * density * 2 * lw * (ly0 + B) * depth);
-        v[base + 2] = static_cast<float>(rateScale * density * 2 * lw * (B - ly1) * depth);
-        v[base + 3] = static_cast<float>(lw / B);
-        v[base + 4] = static_cast<float>((ly0 + B) / (2 * B));
-        v[base + 5] = static_cast<float>((ly1 + B) / (2 * B));
-    };
     const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
     const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
-    layer(kNear, nearB, nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
+    setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
     // The far layer leaves out the near layer's box (and everything along it).
-    layer(kFar, farB, farCount / (std::pow(2 * farB, 3.0) - std::pow(2 * nearB, 3.0)), std::max(w, nearB),
-          std::min(y0, -nearB), std::max(y1, nearB));
-
-    // The drops fly along u (in the world), given to the emitters in the
-    // object's frame: heading + 180 and pitch + 90.
-    const double ux = dot(u, X), uy = dot(u, Y), uz = dot(u, Z);
-    v[kHeading] = static_cast<float>(std::atan2(ux, -uz) * kRadToDeg + 180.0);
-    v[kPitch] = static_cast<float>(std::atan2(uy, std::hypot(ux, uz)) * kRadToDeg + 90.0);
-    place(main_, origin, psi, theta, phi);
+    setLayer(v, kFar, farB, rateScale * farCount / (std::pow(2 * farB, 3.0) - std::pow(2 * nearB, 3.0)),
+             std::max(w, nearB), std::min(y0, -nearB), std::max(y1, nearB));
+    setAim(v, b, u);
+    place(main_, origin, b.psi, b.theta, b.phi);
 }
 
 void ParticleRain::update(const FrameState& f, const Params& p)
@@ -758,28 +797,35 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.
+    // From inside, each segment leaves out the part that would fall inside
+    // the fuselage. Its box has the fuselage along x: the hole is exact
+    // across the fuselage (y) and covers the cube along it (x).
     const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
     const double falloff = std::max(p.beam_falloff_m, 1.0f);
     const Fuselage fu = fuselageOf(f, p);
+    const BoxFrame bf = boxFrame(f, u, true);
     for (size_t i = 0; i < segments_.size(); ++i) {
         const Segment& sg = segments_[i];
         const FrameState::Beam& B = f.beams[sg.beam];
         const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
                                (1.0f - 0.85f * f.daylight);
         const Vec3 centre = add(B.pos, scale(B.dir, sg.d));
-        // From inside, a segment reaching into the fuselage would put rain in the cabin.
-        const Vec3 d = sub(centre, f.acfPos);
-        const bool inFuselage = f.insideView && std::fabs(dot(d, f.acfRight)) < fu.hw + sg.h &&
-                                std::fabs(dot(d, f.acfUp)) < fu.hh + sg.h &&
-                                std::fabs(dot(d, f.acfBack)) < fu.hl + sg.h;
-        System& s = beams_[i];
-        const double vol = std::pow(2.0 * sg.h, 3.0);
-        s.values[0] = strength > 0.01f && !inFuselage
-                          ? static_cast<float>(precip * mainDensity_ * vol * std::max(p.beam_density, 0.0f) / life)
-                          : 0.0f;
-        s.values[1] = speed;
-        s.values[2] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
-        place(s, centre, u);
+        double w = 0, y0 = 0, y1 = 0; // no hole
+        if (f.insideView) {
+            const Outline o = outline(f, fu, bf, centre);
+            if (o.xmax > -sg.h && o.xmin < sg.h && o.ymax > -sg.h && o.ymin < sg.h) {
+                w = std::max(std::fabs(o.xmin), std::fabs(o.xmax));
+                y0 = o.ymin;
+                y1 = o.ymax;
+            }
+        }
+        float* v = beams_[i].values.data();
+        const double rate = strength > 0.01f ? precip * mainDensity_ * std::max(p.beam_density, 0.0f) / life : 0.0;
+        setLayer(v, kNear, sg.h, rate, w, y0, y1);
+        v[kSpeed] = speed;
+        v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
+        setAim(v, bf, u);
+        place(beams_[i], centre, bf.psi, bf.theta, bf.phi);
     }
 
     const int state = precip > 0 ? 1 : 0;
