@@ -44,6 +44,7 @@ struct FrameState {
 
     Vec3 wind;          // air-mass velocity, local coords (m/s)
     Vec3 camera;        // camera position, local coords (m)
+    Vec3 look;          // unit vector the camera looks along, local coords
     Vec3 cameraVel;     // smoothed camera velocity, local coords (m/s)
     Vec3 windOffset;    // integrated wind drift (m), unbounded
     double fallOffset = 0; // integrated fall distance (m), unbounded
@@ -101,6 +102,6 @@ private:
     DataRef psi_, theta_, phi_;
     DataRef camX_, camY_, camZ_;
     DataRef sunPitch_, paused_;
-    DataRef viewExternal_, acfSizeZ_, eyeZ_;
+    DataRef viewExternal_, acfSizeZ_, eyeZ_, viewHeading_, viewPitch_;
     DataRef landingRatio_, landingSwitch_, taxiRatio_, taxiSwitch_;
 };

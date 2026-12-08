@@ -743,20 +743,30 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     const double nearB = std::max(p.particle_box_m, 1.0f);
     const double farB = std::max(p.particle_far_box_m, static_cast<float>(nearB) * 1.5f);
     const double c = clampd(p.particle_core_m, 0, nearB * 0.9);
-    Vec3 origin = f.camera;
-    double w = c, y0 = -c, y1 = c;
+    // Move the boxes toward where the camera looks, so the rain is in front
+    // of you rather than behind your head or inside the aircraft, and when
+    // moving a little ahead, where the rain comes from. Only along y and z:
+    // the hole is symmetric in x around the origin.
+    const double reach = 0.6 * nearB;
+    double sy = dot(f.look, b.Y) * reach, sz = dot(f.look, b.Z) * reach;
+    const double speed = len(f.cameraVel);
+    if (speed > 1.0) sz += dot(f.cameraVel, b.Z) * reach / speed;
+    sz = clampd(sz, -reach, reach);
+    Vec3 origin = add(f.camera, add(scale(b.Y, sy), scale(b.Z, sz)));
+    // The camera, relative to the origin, is at x = 0, y = -sy.
+    double w = c, y0 = -sy - c, y1 = -sy + c;
 
     const Fuselage fu = fuselageOf(f, p);
     const bool inside = f.insideView && len(sub(f.camera, f.acfPos)) < std::max(fu.front, fu.back) + 10;
     if (inside) {
-        const Outline o = outline(f, fu, b, f.camera);
-        // The hole is symmetric in x: centre the boxes on the fuselage there.
+        const Outline o = outline(f, fu, b, origin);
+        // Centre the boxes on the fuselage in x.
         const double cx = 0.5 * (o.xmin + o.xmax);
         origin = add(origin, scale(b.X, cx));
         // The camera is inside the fuselage: the hole needs no extra room for it.
         w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + 0.5);
-        y0 = std::min(o.ymin, -0.5);
-        y1 = std::max(o.ymax, 0.5);
+        y0 = std::min(o.ymin, -sy - 0.5);
+        y1 = std::max(o.ymax, -sy + 0.5);
     }
     if (static_cast<int>(inside) != lastInside_) {
         lastInside_ = inside;
@@ -768,19 +778,14 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
                    f.eyeZ, 2 * fu.hw, 2 * fu.hh);
     }
 
-    // When moving, centre the boxes a little ahead along the hole, where the
-    // rain is coming from.
-    const double speed = len(f.cameraVel);
-    if (speed > 1.0) origin = add(origin, scale(b.Z, dot(f.cameraVel, b.Z) * 0.6 * nearB / speed));
-
     const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
     const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
     setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
     // The far layer is sparse, so it may overlap the near box; it only keeps a
     // little further from the camera, where its wider streaks would look bold.
     const double c2 = std::min(nearB, 2 * c);
-    setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2), std::min(y0, -c2),
-             std::max(y1, c2));
+    setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2), std::min(y0, -sy - c2),
+             std::max(y1, -sy + c2));
     setAim(v, b, u);
     place(main_, origin, b.psi, b.theta, b.phi);
 }
@@ -818,22 +823,39 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
     const double falloff = std::max(p.beam_falloff_m, 1.0f);
     const Fuselage fu = fuselageOf(f, p);
-    const BoxFrame bf = boxFrame(f, u, true);
+    const BoxFrame frames[2] = {boxFrame(f, u, true), boxFrame(f, u, false)};
     for (size_t i = 0; i < segments_.size(); ++i) {
         const Segment& sg = segments_[i];
         const FrameState::Beam& B = f.beams[sg.beam];
         const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
                                (1.0f - 0.85f * f.daylight);
         const Vec3 centre = add(B.pos, scale(B.dir, sg.d));
+        // The hole is exact in y but symmetric in x, so it can clear more than
+        // the fuselage. Of the two orientations (fuselage along x or along y),
+        // use the one that clears the least.
         double w = 0, y0 = 0, y1 = 0; // no hole
+        int pick = 0;
         if (f.insideView) {
-            const Outline o = outline(f, fu, bf, centre);
-            if (o.xmax > -sg.h && o.xmin < sg.h && o.ymax > -sg.h && o.ymin < sg.h) {
-                w = std::max(std::fabs(o.xmin), std::fabs(o.xmax));
-                y0 = o.ymin;
-                y1 = o.ymax;
+            double least = 1e30;
+            for (int k = 0; k < 2; ++k) {
+                const Outline o = outline(f, fu, frames[k], centre);
+                double kw = 0, ky0 = 0, ky1 = 0, cleared = 0;
+                if (o.xmax > -sg.h && o.xmin < sg.h && o.ymax > -sg.h && o.ymin < sg.h) {
+                    kw = std::min(std::max(std::fabs(o.xmin), std::fabs(o.xmax)), sg.h);
+                    ky0 = clampd(o.ymin, -sg.h, sg.h);
+                    ky1 = clampd(o.ymax, ky0, sg.h);
+                    cleared = kw * (ky1 - ky0);
+                }
+                if (cleared < least) {
+                    least = cleared;
+                    pick = k;
+                    w = kw;
+                    y0 = ky0;
+                    y1 = ky1;
+                }
             }
         }
+        const BoxFrame& bf = frames[pick];
         float* v = beams_[i].values.data();
         const double rate = strength > 0.01f ? precip * mainDensity_ * std::max(p.beam_density, 0.0f) / life : 0.0;
         setLayer(v, kNear, sg.h, rate, w, y0, y1);
