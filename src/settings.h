@@ -20,17 +20,19 @@
     X(particle_box_m, 10.0f, "Near layer: particles start within this distance of the camera (m)")    \
     X(particle_core_m, 2.0f, "No particles start closer than this to the camera (m)")                 \
     X(particle_width_m, 0.007f, "Near layer: streak width (m); below ~0.006 streaks vanish")           \
-    X(particle_length, 0.03f, "Near layer: streak length, roughly seconds of fall (motion blur)")              \
+    X(particle_length, 0.05f, "Near layer: streak length, roughly seconds of fall (motion blur)")              \
     X(particle_alpha, 0.14f, "Near layer: streak opacity 0..1")                                         \
     X(particle_far_count, 16000.0f, "Far layer (distant veil): particles at full precipitation (max 16000)") \
     X(particle_far_box_m, 35.0f, "Far layer: extends this far from the camera (m)")                   \
     X(particle_far_width_m, 0.022f, "Far layer: streak width (m); wider so distant drops show")        \
-    X(particle_far_length, 0.05f, "Far layer: streak length")                                           \
+    X(particle_far_length, 0.08f, "Far layer: streak length")                                           \
     X(particle_far_alpha, 0.08f, "Far layer: streak opacity 0..1")                                      \
     X(particle_life_s, 1.0f, "How long each particle lives (s); shorter = denser near the camera")       \
     X(particle_lit, 0.25f, "How much scene light (sun, sky, ambient) brightens rain, 0..1")            \
+    X(particle_tint, 0.55f, "Streak colour: 1 = white (looks like snow), lower = greyer, clearer rain")      \
+    X(particle_additive, 1.0f, "1 = streaks add light like clear drops catching it; 0 = painted over the scene") \
     X(particle_emissive, 0.01f, "How much streaks glow by themselves (visible at night without lights)") \
-    X(particle_night_visibility, 0.3f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
+    X(particle_night_visibility, 0.2f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.35f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \

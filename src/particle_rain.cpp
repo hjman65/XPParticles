@@ -234,6 +234,7 @@ struct Layer {
     double lit;      // how much sun/sky light brightens it (ambient and diffuse)
     double emissive; // how much it glows by itself
     float tint[3];
+    bool additive;   // ADD: only adds light (clear drops glinting); else BLEND (covers what's behind)
 };
 
 std::string particleBlock(const Layer& L, const std::string& mode)
@@ -242,7 +243,8 @@ std::string particleBlock(const Layer& L, const std::string& mode)
     s.setf(std::ios::fixed);
     s.precision(6);
     s << "PARTICLE\n NAME " << L.name << "\n MAX_PARTICLES " << L.maxParticles << "\n BILLBOARD_MODE " << mode
-      << "\n BLEND_MODE BLEND\n TEX_CELLS_X 1\n TEX_CELLS_Y 1\n ANIM_CELL_START 0\n ANIM_CELL_COUNT 1\n"
+      << "\n BLEND_MODE " << (L.additive ? "ADD" : "BLEND")
+      << "\n TEX_CELLS_X 1\n TEX_CELLS_Y 1\n ANIM_CELL_START 0\n ANIM_CELL_COUNT 1\n"
          " ANIM_CELL_REPEAT 1\n ANIM_CELL_RANDOM 0\n";
     s << curve("ANIM_CELL_KF", 0);
     s << curve("SIZE_CURVE", L.width);
@@ -336,11 +338,14 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
     const double nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
     const double total = std::max(nearCount + farCount, 1.0);
     const double lit = clampd(p.particle_lit, 0, 1);
+    // Rain is clear: greyish, and by default added as light rather than painted over the scene.
+    const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
+    const bool additive = p.particle_additive != 0;
 
     const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha,
-                         lit, p.particle_emissive, {0.88f, 0.93f, 1.0f}};
+                         lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
     const Layer farL = {"rain_far", maxFor(farCount), p.particle_far_width_m, p.particle_far_length,
-                        p.particle_far_alpha, lit, p.particle_emissive, {0.88f, 0.93f, 1.0f}};
+                        p.particle_far_alpha, lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
 
     std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
     s += emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, main_.refNames, objLines);
@@ -352,13 +357,14 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
 std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, const Segment& seg,
                                      std::string& objLines)
 {
+    const bool additive = p.particle_additive != 0;
     const std::string mode = billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double vol = std::pow(2.0 * seg.h, 3.0);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f);
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}};
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
     const System& s = beams_[&seg - segments_.data()];
     return pssHeader(tex) + particleBlock(L, mode) + emitters("beam", 0, seg.h, 0, life, 1.0, s.refNames, objLines) +
            kPssFooter;
