@@ -14,14 +14,17 @@
     X(enabled, 1.0f, "1 = draw XPParticles precipitation, 0 = off")                                    \
     X(force_precip, -1.0f, "-1 = follow X-Plane weather; 0..1 = force this precipitation amount")      \
     X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
+    X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \
     X(light_gain, 1.0f, "Multiplier on how strongly landing/taxi lights light up precipitation")       \
     X(scene_match, 1.0f, "1 = match brightness to what X-Plane is rendering; 0 = use unit_scale")      \
     X(scene_brightness, 0.4f, "Typical screen brightness relative to the sky (used by scene_match)")   \
     X(unit_scale, 1.0f, "Only if scene_match = 0: X-Plane colour units per cd/m2")                     \
-    X(exposure_ms, 5.0f, "Eye 'shutter time' in ms: streak length = relative speed x this")            \
-    X(streak_fade_px, 40.0f, "Streaks longer than this many pixels fade out (the eye misses fast drops)") \
+    X(exposure_ms, 6.0f, "Eye 'shutter time' in ms: streak length = relative speed x this")            \
+    X(streak_fade_px, 150.0f, "Streaks longer than this many pixels fade out (the eye misses fast drops)") \
+    X(streak_dimming, 0.15f, "How much a streak dims as it gets longer (1 = physical, very faint; 0 = none)") \
+    X(rain_glow, 0.6f, "Extra rain brightness from surrounding light (city, lights, sky), x scene level") \
     X(count_near, 40000.0f, "Max particles in the near layer (at full precipitation, max 65536)")      \
     X(count_far, 20000.0f, "Max particles in the far layer (at full precipitation, max 65536)")        \
     X(near_box_m, 14.0f, "Size of the near particle volume around the camera (m)")                     \

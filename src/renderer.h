@@ -21,6 +21,11 @@ private:
     // Copies the frame X-Plane has drawn so far into a small, mipmapped
     // texture, so particles can match the scene's real brightness.
     bool captureScene(const int vp[4]);
+    // Logs why a frame was skipped, once per change of reason.
+    void logSkip(int reason, const char* why);
+
+    int lastSkip_ = 0;
+    int lastDrawState_ = -1;
 
     bool tried_ = false;
     bool ok_ = false;
@@ -45,7 +50,7 @@ private:
     struct Uniforms {
         GLint mv, proj, viewport, phase, fall, box, fade, hole;
         GLint wind, camVel, fallSpeed, exposure, dropSize, time, snow, flutter;
-        GLint numLights, lightPos, lightDir, lightColor, brightness, ambientGain, streakFade;
+        GLint numLights, lightPos, lightDir, lightColor, brightness, ambientGain, streakFade, streakDim, rainGlow, debugSolid;
         GLint scene, sceneOk, sceneMaxLod, autoScale, unitScale, skyLum, sceneRefLum;
     } u_ = {};
 };

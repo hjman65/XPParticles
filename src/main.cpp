@@ -1,4 +1,5 @@
 // XPParticles: better in-world rain and snow for X-Plane 12.
+#include "host.h"
 #include "log.h"
 #include "renderer.h"
 #include "settings.h"
@@ -27,7 +28,8 @@ std::vector<XPLMDataRef> gOwnedRefs;
 bool gDrawRegistered = false;
 
 XPLMMenuID gMenu = nullptr;
-int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1;
+XPPHost* gHost = nullptr; // set when run by the loader (XPParticles.xpl)
+int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1;
 
 struct ActiveOverride {
     DataRef ref;
@@ -102,9 +104,10 @@ void updateMenuChecks()
     XPLMCheckMenuItem(gMenu, gItemRain, forcedRain ? xplm_Menu_Checked : xplm_Menu_Unchecked);
     XPLMCheckMenuItem(gMenu, gItemSnow, forcedSnow ? xplm_Menu_Checked : xplm_Menu_Unchecked);
     XPLMCheckMenuItem(gMenu, gItemWeather, weather ? xplm_Menu_Checked : xplm_Menu_Unchecked);
+    XPLMCheckMenuItem(gMenu, gItemSolid, p.debug_solid != 0 ? xplm_Menu_Checked : xplm_Menu_Unchecked);
 }
 
-enum MenuItem { kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuReload, kMenuSave };
+enum MenuItem { kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuReload, kMenuSave, kMenuReloadPlugin };
 
 void menuHandler(void*, void* itemRef)
 {
@@ -123,20 +126,27 @@ void menuHandler(void*, void* itemRef)
         p.force_precip = 0.8f;
         p.force_snow = 1;
         break;
+    case kMenuSolid: p.debug_solid = p.debug_solid != 0 ? 0.0f : 1.0f; break;
     case kMenuReload:
         restoreOverrides();
         gSettings.load(gIniPath);
         applyOverrides();
         break;
     case kMenuSave: gSettings.save(gIniPath); break;
+    case kMenuReloadPlugin:
+        if (gHost) gHost->requestReload();
+        return; // this code is about to be unloaded
     default: break;
     }
+    xppLog("Menu: enabled %g, force_precip %g, force_snow %g, debug_solid %g", p.enabled, p.force_precip,
+           p.force_snow, p.debug_solid);
     updateMenuChecks();
 }
 
 void createMenu()
 {
-    const int item = XPLMAppendMenuItem(XPLMFindPluginsMenu(), "XPParticles", nullptr, 0);
+    const int item = 
+        gHost ? gHost->pluginsMenuItem : XPLMAppendMenuItem(XPLMFindPluginsMenu(), "XPParticles", nullptr, 0);
     gMenu = XPLMCreateMenu("XPParticles", XPLMFindPluginsMenu(), item, menuHandler, nullptr);
     auto add = [](const char* name, MenuItem id) {
         return XPLMAppendMenuItem(gMenu, name, reinterpret_cast<void*>(static_cast<intptr_t>(id)), 0);
@@ -146,9 +156,14 @@ void createMenu()
     gItemWeather = add("Follow X-Plane weather", kMenuWeather);
     gItemRain = add("Test: force rain", kMenuRain);
     gItemSnow = add("Test: force snow", kMenuSnow);
+    gItemSolid = add("Test: solid white particles", kMenuSolid);
     XPLMAppendMenuSeparator(gMenu);
     add("Reload settings", kMenuReload);
     add("Save settings", kMenuSave);
+    if (gHost) {
+        XPLMAppendMenuSeparator(gMenu);
+        add("Reload plugin (load a new XPParticles_core)", kMenuReloadPlugin);
+    }
     updateMenuChecks();
 }
 
@@ -214,13 +229,32 @@ float announceDatarefs(float, float, int, void*)
 
 // ------------------------------------------------------------- drawing
 
+// Logs what the draw callback is doing, once per change.
+void logDrawStatus(int status, const char* what)
+{
+    static int last = -1;
+    if (status == last) return;
+    last = status;
+    xppLog("Draw callback: %s", what);
+}
+
 int drawCallback(XPLMDrawingPhase, int, void*)
 {
     const Params& p = gSettings.p;
-    if (p.enabled == 0) return 1;
+    if (p.enabled == 0) {
+        logDrawStatus(0, "disabled in the menu");
+        return 1;
+    }
     const FrameState& f = gSim.update(p);
-    if (f.precip <= 0.001f) return 1;
-    if (!gRenderer.ensureInit()) return 1;
+    if (f.precip <= 0.001f) {
+        logDrawStatus(1, "no precipitation");
+        return 1;
+    }
+    if (!gRenderer.ensureInit()) {
+        logDrawStatus(2, "renderer failed to start (see earlier lines)");
+        return 1;
+    }
+    logDrawStatus(3, "drawing");
     gRenderer.draw(f, p, gSim);
     return 1;
 }
@@ -237,6 +271,13 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
 
     gIniPath = computeIniPath();
     gSettings.load(gIniPath);
+    if (gHost && gHost->haveTestState) {
+        Params& p = gSettings.p;
+        p.enabled = gHost->testState[0];
+        p.force_precip = gHost->testState[1];
+        p.force_snow = gHost->testState[2];
+        p.debug_solid = gHost->testState[3];
+    }
     gSim.init();
     registerDatarefs();
     createMenu();
@@ -246,6 +287,14 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
 
 PLUGIN_API void XPluginStop(void)
 {
+    if (gHost) {
+        const Params& p = gSettings.p;
+        gHost->haveTestState = 1;
+        gHost->testState[0] = p.enabled;
+        gHost->testState[1] = p.force_precip;
+        gHost->testState[2] = p.force_snow;
+        gHost->testState[3] = p.debug_solid;
+    }
     for (XPLMDataRef r : gOwnedRefs) XPLMUnregisterDataAccessor(r);
     gOwnedRefs.clear();
     if (gMenu) XPLMDestroyMenu(gMenu);
@@ -273,3 +322,9 @@ PLUGIN_API void XPluginDisable(void)
 }
 
 PLUGIN_API void XPluginReceiveMessage(XPLMPluginID, int, void*) {}
+
+// Called by the loader before XPluginStart.
+PLUGIN_API void XPPAttachHost(XPPHost* host)
+{
+    gHost = host && host->version == XPP_HOST_VERSION ? host : nullptr;
+}

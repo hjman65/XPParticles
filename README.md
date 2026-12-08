@@ -29,13 +29,32 @@ because X-Plane doesn't allow plugins to draw 3D under Metal.
 1. Download the `XPParticles-plugin` artifact from the latest successful run on
    the repo's **Actions** tab.
 2. Unzip it so you have `X-Plane 12/Resources/plugins/XPParticles/` containing
-   `win_x64/XPParticles.xpl` and `XPParticles.ini`.
+   `win_x64/XPParticles.xpl`, `win_x64/XPParticles_core.dll` and `XPParticles.ini`.
 3. Start X-Plane. You'll find the plugin under **Plugins > XPParticles**.
+
+### Updating without restarting X-Plane
+
+`XPParticles.xpl` is a small loader. It runs a temporary copy of
+`XPParticles_core.dll`, which has all of the plugin's code, so the real file
+is never locked. To try a new build while the sim is running:
+
+1. Copy the new `XPParticles_core.dll` over the old one in `win_x64/`.
+2. Click **Plugins > XPParticles > Reload plugin**.
+
+The new code starts at once. Test toggles (enabled, forced rain or snow, solid
+white particles) carry over; other settings are read again from
+`XPParticles.ini`. If the new core fails to load, the menu shows only a
+**Reload plugin** item: put a working core back and click it.
+
+Only a change to the loader itself (`XPParticles.xpl`, rarely) needs a restart.
 
 ## Testing and tuning
 
 - **Plugins > XPParticles > Test: force rain / force snow** shows precipitation
   regardless of the weather. **Follow X-Plane weather** goes back to normal.
+- **Test: solid white particles** draws every particle as solid white on top
+  of everything. If you see nothing even then, drawing itself fails: check
+  `Log.txt`.
 - Every setting is a live dataref `xpparticles/<name>`. Install
   [DataRefTool](https://datareftool.com/), search for `xpparticles`, change
   values while watching the effect, then **Plugins > XPParticles > Save settings**.
@@ -52,6 +71,9 @@ Useful knobs:
 | `ambient_gain` | Multiplier on how visible rain is from daylight alone |
 | `scene_brightness` | Brightness matching reference. Raise it if rain is too bright overall, lower it if too dim |
 | `exposure_ms` | Streak length. Lower = shorter, crisper streaks at speed |
+| `streak_dimming` | How much streaks dim as they get longer. 1 = physical (very faint at speed), 0 = not at all |
+| `rain_glow` | How much rain picks up surrounding light, so it shows as faint streaks even at night. 0 = only in the lights |
+| `streak_fade_px` | Streaks longer than this (pixels at 1080p) fade out. Lower = less "warp" |
 | `count_near`, `count_far` | Number of particles (density) |
 
 On first use, `Log.txt` has a line `XPParticles: Scene buffer: ...` that says

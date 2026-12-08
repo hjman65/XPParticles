@@ -60,6 +60,9 @@ uniform vec4 uLightColor[4]; // rgb: color; w: cos(inner)
 uniform float uBrightness;
 uniform float uAmbientGain;
 uniform float uStreakFade; // px
+uniform float uStreakDim;  // 1 = energy-conserving streaks, 0 = no dimming with length
+uniform float uRainGlow;
+uniform int uDebugSolid;   // 1 = draw every particle opaque white (test mode)
 
 // Brightness matching. Lighting is computed in real units (cd/m2) and
 // converted to X-Plane's colour units with k. With auto scale, k is measured
@@ -149,8 +152,10 @@ void main()
     vec2 dir = len > 1e-3 ? seg / len : vec2(1.0, 0.0);
     vec2 perp = vec2(-dir.y, dir.x);
 
-    // Energy conservation: a drop's light is spread over its streak.
-    float energy = (dpx * dpx) / (wpx * (wpx + len));
+    // Energy conservation: a drop's light is spread over its streak. Fully
+    // physical (uStreakDim = 1) makes streaks at speed almost invisible; the
+    // eye and cameras see them more clearly, so this can be relaxed.
+    float energy = (dpx * dpx) / (wpx * (wpx + len * uStreakDim));
 
     // --- Brightness scale (X-Plane colour units per cd/m2) and background
     const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -173,7 +178,9 @@ void main()
     // invisible against the sky and only a faint texture against dark ground.
     // Snow is a white diffuse reflector.
     vec3 skyRad = uSkyLum * k * SKY_TINT;
-    vec3 rainAmb = mix(bg, skyRad, 0.25);
+    // Rain glow: drops also catch the diffuse light around them (city glow,
+    // aircraft lights, sky), so they read as faint light streaks even at night.
+    vec3 rainAmb = mix(bg, skyRad, 0.25) + skyRad * uRainGlow;
     vec3 snowAmb = skyRad * 0.8;
     vec3 col = mix(rainAmb, snowAmb, uSnow) * uAmbientGain;
 
@@ -205,7 +212,10 @@ void main()
     float sweep = len / max(uStreakFade, 1.0);
     float amount = clamp(energy * fade / (1.0 + sweep * sweep), 0.0, 1.0);
     vColor = vec4(col * uBrightness * amount, amount);
-    if (amount < 1.0 / 1024.0) { cull(); return; }
+    if (uDebugSolid == 1) {
+        vColor = vec4(1.0);
+        wpx = max(wpx, 2.0);
+    } else if (amount < 1.0 / 1024.0) { cull(); return; }
 
     float halfW = 0.5 * wpx + 1.0; // +1 px for anti-aliasing
     vec2 base = aCorner.x < 0.5 ? sa - dir * halfW : sb + dir * halfW;
@@ -346,6 +356,9 @@ bool Renderer::buildProgram()
     u_.brightness = loc("uBrightness");
     u_.ambientGain = loc("uAmbientGain");
     u_.streakFade = loc("uStreakFade");
+    u_.streakDim = loc("uStreakDim");
+    u_.rainGlow = loc("uRainGlow");
+    u_.debugSolid = loc("uDebugSolid");
     u_.scene = loc("uScene");
     u_.sceneOk = loc("uSceneOk");
     u_.sceneMaxLod = loc("uSceneMaxLod");
@@ -529,9 +542,24 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
 {
     float mv[16], proj[16];
     int vp[4] = {0, 0, 0, 0};
-    if (sim.modelview.getFloats(mv, 16) != 16 || sim.projection.getFloats(proj, 16) != 16) return;
-    if (sim.viewport.getInts(vp, 4) != 4 || vp[2] <= 0 || vp[3] <= 0) return;
+    if (sim.modelview.getFloats(mv, 16) != 16 || sim.projection.getFloats(proj, 16) != 16) {
+        logSkip(1, "the view matrix datarefs could not be read");
+        return;
+    }
+    if (sim.viewport.getInts(vp, 4) != 4) {
+        logSkip(2, "the viewport dataref could not be read");
+        return;
+    }
+    // X-Plane gives the viewport as left, bottom, right, top; the code below
+    // wants left, bottom, width, height.
+    vp[2] -= vp[0];
+    vp[3] -= vp[1];
+    if (vp[2] <= 0 || vp[3] <= 0) {
+        logSkip(3, "the viewport is empty");
+        return;
+    }
     const bool reverseZ = sim.reverseZ.get(0) != 0;
+    const bool solid = p.debug_solid != 0;
 
     // Camera position in local coordinates: -R^T * t from the modelview.
     double cam[3];
@@ -576,6 +604,7 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
                          1 /*blend*/, 1 /*depth test*/, 0 /*depth write*/);
     if (haveScene) XPLMBindTexture2d(sceneTex_, 0);
     xglDisable(GL_CULL_FACE);
+    if (solid) xglDisable(GL_DEPTH_TEST); // test mode: draw on top of everything
     xglDepthMask(GL_FALSE);
     xglDepthFunc(reverseZ ? GL_GEQUAL : GL_LEQUAL);
     // Premultiplied alpha; leave the destination alpha channel untouched.
@@ -601,6 +630,9 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     xglUniform1f(u_.brightness, p.brightness);
     xglUniform1f(u_.ambientGain, p.ambient_gain);
     xglUniform1f(u_.streakFade, p.streak_fade_px * (static_cast<float>(vp[3]) / 1080.0f));
+    xglUniform1f(u_.streakDim, std::min(std::max(p.streak_dimming, 0.0f), 1.0f));
+    xglUniform1f(u_.rainGlow, std::max(p.rain_glow, 0.0f));
+    xglUniform1i(u_.debugSolid, solid ? 1 : 0);
     xglUniform1i(u_.scene, 0);
     xglUniform1i(u_.sceneOk, haveScene ? 1 : 0);
     xglUniform1f(u_.sceneMaxLod, static_cast<float>(kSceneLevels - 1));
@@ -624,10 +656,12 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
         {nearBox, p.count_near, 0.0f, 0.0f, 0},
     };
 
+    int drawn = 0;
     for (const Layer& L : layers) {
         const int count =
             static_cast<int>(std::min(std::max(L.count, 0.0f), static_cast<float>(kMaxPerLayer)) * f.precip);
         if (count <= 0) continue;
+        drawn += count;
 
         const double b = L.box;
         xglUniform1f(u_.box, L.box);
@@ -647,6 +681,7 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
     if (haveScene) XPLMBindTexture2d(0, 0);
     xglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     if (cullWasOn) xglEnable(GL_CULL_FACE);
+    if (solid) xglEnable(GL_DEPTH_TEST); // XPLMSetGraphicsState believes it is on
     xglBindVertexArray(static_cast<GLuint>(prevVao));
     xglBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevBuf));
     xglUseProgram(static_cast<GLuint>(prevProgram));
@@ -656,4 +691,28 @@ void Renderer::draw(const FrameState& f, const Params& p, SimState& sim)
         ++glErrorsLogged_;
         xppLog("OpenGL error 0x%x while drawing", err);
     }
+
+    // One status line whenever what we draw changes noticeably, so Log.txt
+    // shows whether drawing happens and with what inputs.
+    const int state = (drawn > 0 ? 1 : 0) | (f.snowMix > 0.5f ? 2 : 0) | (haveScene ? 4 : 0) | (reverseZ ? 8 : 0) |
+                      (solid ? 16 : 0);
+    if (state != lastDrawState_) {
+        lastDrawState_ = state;
+        lastSkip_ = 0;
+        xppLog("Drawing %d particles: precip %.2f, snow %.2f, viewport %d,%d %dx%d, reverse-Z %d, scene match %s, "
+               "sky %.3g lux, %d lights, camera speed %.0f m/s%s",
+               drawn, f.precip, f.snowMix, vp[0], vp[1], vp[2], vp[3], reverseZ ? 1 : 0, haveScene ? "on" : "off",
+               f.skyLux, f.numLights,
+               std::sqrt(f.cameraVel.x * f.cameraVel.x + f.cameraVel.y * f.cameraVel.y +
+                         f.cameraVel.z * f.cameraVel.z),
+               solid ? " [debug_solid]" : "");
+    }
+}
+
+void Renderer::logSkip(int reason, const char* why)
+{
+    if (reason == lastSkip_) return;
+    lastSkip_ = reason;
+    lastDrawState_ = -1;
+    xppLog("Not drawing: %s", why);
 }
