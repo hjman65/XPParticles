@@ -583,26 +583,36 @@ Vec3 rotate(double psi, double theta, double phi, const Vec3& v)
     return {std::cos(h) * b.x + std::sin(h) * b.z, b.y, -std::sin(h) * b.x + std::cos(h) * b.z};
 }
 
-// The fuselage as a box around the aircraft's reference point: half length,
-// width and height (m).
+// The fuselage as a box around the aircraft's reference point: how far it
+// reaches ahead (front) and behind (back), half its width and height (m).
 struct Fuselage {
-    double hl, hw, hh;
+    double front, back, hw, hh;
     const char* lengthFrom;
+    double eye; // pilot's eyes ahead of the reference point (m), 0 = unknown
 };
 
 Fuselage fuselageOf(const FrameState& f, const Params& p)
 {
-    Fuselage fu;
+    Fuselage fu = {};
+    double hl;
     if (p.cabin_half_length_m > 0) {
-        fu.hl = p.cabin_half_length_m;
+        hl = p.cabin_half_length_m;
         fu.lengthFrom = "cabin_half_length_m";
     } else if (f.acfSizeZ >= 2 && f.acfSizeZ <= 80) {
-        fu.hl = f.acfSizeZ;
+        hl = f.acfSizeZ;
         fu.lengthFrom = "X-Plane's acf_size_z";
     } else {
-        fu.hl = 20;
+        hl = 20;
         fu.lengthFrom = "the default";
     }
+    // The nose: a little ahead of the pilot's eyes, if X-Plane says where they are
+    // (in metres or feet; they are always ahead of the reference point).
+    fu.back = hl;
+    fu.front = hl;
+    fu.eye = std::fabs(f.eyeZ);
+    if (fu.eye > hl) fu.eye *= 0.3048;
+    if (fu.eye > 0.5 && fu.eye < hl) fu.front = std::min(hl, fu.eye + std::max(p.cabin_nose_m, 0.0f));
+    else fu.eye = 0;
     fu.hw = std::max(p.cabin_half_width_m, 0.5f);
     fu.hh = std::max(p.cabin_half_height_m, 0.5f);
     return fu;
@@ -681,7 +691,7 @@ Outline outline(const FrameState& f, const Fuselage& fu, const BoxFrame& b, cons
     for (int i = 0; i < 8; ++i) {
         const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (i & 1) ? fu.hw : -fu.hw),
                                               add(scale(f.acfUp, (i & 2) ? fu.hh : -fu.hh),
-                                                  scale(f.acfBack, (i & 4) ? fu.hl : -fu.hl))));
+                                                  scale(f.acfBack, (i & 4) ? fu.back : -fu.front))));
         const Vec3 d = sub(corner, c);
         o.xmin = std::min(o.xmin, dot(d, b.X));
         o.xmax = std::max(o.xmax, dot(d, b.X));
@@ -737,22 +747,25 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     double w = c, y0 = -c, y1 = c;
 
     const Fuselage fu = fuselageOf(f, p);
-    const bool inside = f.insideView && len(sub(f.camera, f.acfPos)) < fu.hl + 10;
+    const bool inside = f.insideView && len(sub(f.camera, f.acfPos)) < std::max(fu.front, fu.back) + 10;
     if (inside) {
         const Outline o = outline(f, fu, b, f.camera);
         // The hole is symmetric in x: centre the boxes on the fuselage there.
         const double cx = 0.5 * (o.xmin + o.xmax);
         origin = add(origin, scale(b.X, cx));
-        w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + c);
-        y0 = std::min(o.ymin, -c);
-        y1 = std::max(o.ymax, c);
+        // The camera is inside the fuselage: the hole needs no extra room for it.
+        w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + 0.5);
+        y0 = std::min(o.ymin, -0.5);
+        y1 = std::max(o.ymax, 0.5);
     }
     if (static_cast<int>(inside) != lastInside_) {
         lastInside_ = inside;
         if (inside)
-            xppLog("Inside the aircraft: no rain within a fuselage %.1f m long, %.1f wide, %.1f high (length from %s; "
-                   "acf_size_z = %.1f)",
-                   2 * fu.hl, 2 * fu.hw, 2 * fu.hh, fu.lengthFrom, f.acfSizeZ);
+            xppLog("Inside the aircraft: no rain within a fuselage reaching %.1f m ahead of the aircraft's reference point "
+                   "and %.1f m behind (length from %s, acf_size_z = %.1f; nose from %s, acf_peZ = %.2f), %.1f m "
+                   "wide, %.1f m high",
+                   fu.front, fu.back, fu.lengthFrom, f.acfSizeZ, fu.eye > 0 ? "the pilot's eyes" : "the length",
+                   f.eyeZ, 2 * fu.hw, 2 * fu.hh);
     }
 
     // When moving, centre the boxes a little ahead along the hole, where the
@@ -763,9 +776,11 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
     const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
     setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
-    // The far layer leaves out the near layer's box (and everything along it).
-    setLayer(v, kFar, farB, rateScale * farCount / (std::pow(2 * farB, 3.0) - std::pow(2 * nearB, 3.0)),
-             std::max(w, nearB), std::min(y0, -nearB), std::max(y1, nearB));
+    // The far layer is sparse, so it may overlap the near box; it only keeps a
+    // little further from the camera, where its wider streaks would look bold.
+    const double c2 = std::min(nearB, 2 * c);
+    setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2), std::min(y0, -c2),
+             std::max(y1, c2));
     setAim(v, b, u);
     place(main_, origin, b.psi, b.theta, b.phi);
 }

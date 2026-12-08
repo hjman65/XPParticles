@@ -177,6 +177,7 @@ void SimState::init()
     paused_.find({"sim/time/paused"});
     viewExternal_.find({"sim/graphics/view/view_is_external"});
     acfSizeZ_.find({"sim/aircraft/view/acf_size_z"});
+    eyeZ_.find({"sim/aircraft/view/acf_peZ"});
 
     landingRatio_.find({"sim/flightmodel2/lights/landing_lights_brightness_ratio"});
     landingSwitch_.find({"sim/cockpit2/switches/landing_lights_on", "sim/cockpit/electrical/landing_lights_on"});
@@ -273,6 +274,7 @@ const FrameState& SimState::update(const Params& p)
     f_.acfBack = rot.apply({0, 0, 1});
     f_.insideView = viewExternal_.valid() && viewExternal_.get(1) == 0;
     f_.acfSizeZ = static_cast<float>(acfSizeZ_.get(0));
+    f_.eyeZ = static_cast<float>(eyeZ_.get(0));
 
     struct LightDef {
         float x, y, z, pitchDown, yaw, inner, outer, power, ratio;

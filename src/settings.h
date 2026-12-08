@@ -32,12 +32,13 @@
     X(particle_tint, 0.55f, "Streak colour: 1 = white (looks like snow), lower = greyer, clearer rain")      \
     X(particle_additive, 1.0f, "1 = streaks add light like clear drops catching it; 0 = painted over the scene") \
     X(cabin_half_length_m, 0.0f, "Rain-free fuselage around you in cockpit/cabin views: half its length (m); 0 = from X-Plane") \
+    X(cabin_nose_m, 4.0f, "Rain-free fuselage: the nose is this far ahead of the pilot's eyes (m)") \
     X(cabin_half_width_m, 2.5f, "Rain-free fuselage: half its width (m)") \
     X(cabin_half_height_m, 2.5f, "Rain-free fuselage: half its height (m)") \
     X(particle_emissive, 0.01f, "How much streaks glow by themselves (visible at night without lights)") \
     X(particle_night_visibility, 0.2f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
-    X(beam_alpha, 0.2f, "Opacity of rain in the light beams 0..1")                                    \
+    X(beam_alpha, 0.05f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \
     X(beam_start_m, 3.0f, "Beam rain starts this far from the light (m), so it does not flash in front of the cockpit") \
     X(beam_length_m, 30.0f, "How far along each beam rain is lit (m)")                                \

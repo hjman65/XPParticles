@@ -70,6 +70,7 @@ struct FrameState {
     Vec3 acfPos, acfRight, acfUp, acfBack;
     bool insideView = false;
     float acfSizeZ = 0;
+    float eyeZ = 0;        // default pilot eye position along the body, as X-Plane gives it (0 = unknown)
     int numLights = 0;
 
     // Debug values (exposed as read-only datarefs)
@@ -100,6 +101,6 @@ private:
     DataRef psi_, theta_, phi_;
     DataRef camX_, camY_, camZ_;
     DataRef sunPitch_, paused_;
-    DataRef viewExternal_, acfSizeZ_;
+    DataRef viewExternal_, acfSizeZ_, eyeZ_;
     DataRef landingRatio_, landingSwitch_, taxiRatio_, taxiSwitch_;
 };
