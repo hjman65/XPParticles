@@ -40,11 +40,11 @@ public:
     void update(const FrameState& f, const Params& p);
 
     // One loaded particle system: its object, instance and the values its
-    // emitters read (rate per second, speed m/s, opacity multiplier).
+    // emitters read (plugin datarefs, handed to the instance every frame).
     struct System {
-        std::string refNames[3];
-        XPLMDataRef refs[3] = {};
-        float values[3] = {0, 0, 0};
+        std::vector<std::string> refNames;
+        std::vector<XPLMDataRef> refs;
+        std::vector<float> values;
         XPLMObjectRef obj = nullptr;
         XPLMInstanceRef inst = nullptr;
     };
@@ -64,12 +64,15 @@ private:
     std::string mainSystem(const std::string& tex, const Params& p, std::string& objLines);
     std::string beamSystem(const std::string& tex, const Params& p, const Segment& seg, std::string& objLines);
     static void place(System& s, const Vec3& pos, const Vec3& u);
+    static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
+    void updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale);
 
     static const int kMaxSegments = 24;
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;
     double mainDensity_ = 0; // near-layer particles per m^3 in full rain
+    int lastInside_ = -1;
 
     std::string billboard_;
     bool billboardSearched_ = false;

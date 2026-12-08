@@ -53,11 +53,18 @@ Only a change to the loader itself (`XPParticles.xpl`, rarely) needs a restart.
 X-Plane 12 doesn't call the plugin 3D drawing step (`xplm_Phase_Modern3D`) the
 original renderer used, so that renderer draws nothing there. Rain now uses
 X-Plane's own particle system: when enabled, the plugin writes a texture, a
-particle system (`.pss`) and an OBJ with one emitter into
-`plugins/XPParticles/particles/`, places the object around the camera every
-frame, and drives the emitter through two datarefs (`xpparticles/pss/rate`,
-`xpparticles/pss/speed`). The `particle_*` and `streak_align` settings shape it;
-**Reload settings** rewrites and reloads the files.
+particle system (`.pss`) and OBJs with emitters into
+`plugins/XPParticles/particles/`, places them around the camera every frame,
+and drives the emitters through `xpparticles/pss/*` and `xpparticles/beam/*`
+datarefs. The `particle_*`, `beam_*`, `cabin_*` and `streak_align` settings
+shape it; **Reload settings** rewrites and reloads the files.
+
+X-Plane hides particles inside the cabin only for effects that belong to the
+aircraft itself, not for a plugin's. So no rain starts where it would pass
+close to the camera, and in cockpit and cabin views none starts where it would
+fall inside the fuselage, a box set by `cabin_half_length_m` (0 = X-Plane's
+size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
+`cabin_half_height_m`.
 
 ## Testing and tuning
 

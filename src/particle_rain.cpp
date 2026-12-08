@@ -12,6 +12,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -22,6 +23,10 @@ namespace fs = std::filesystem;
 namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
+
+// Datarefs of the main system, in registration order. Per layer (from kNear
+// or kFar): side rate, below rate, above rate, hole w, y0, y1.
+enum { kSpeed, kAlpha, kHeading, kPitch, kNear, kFar = kNear + 6, kMainRefs = kFar + 6 };
 const double kRadToDeg = 180.0 / 3.14159265358979323846;
 
 // ------------------------------------------------------------------ PNG
@@ -147,14 +152,18 @@ namespace {
 
 float getValue(void* ref) { return *static_cast<const float*>(ref); }
 
-void registerSystem(ParticleRain::System& s, const std::string& prefix)
+void registerSystem(ParticleRain::System& s, const std::string& prefix, std::initializer_list<const char*> names)
 {
-    const char* names[] = {"rate", "speed", "alpha"};
-    for (int i = 0; i < 3; ++i) {
-        s.refNames[i] = prefix + names[i];
+    s.refNames.clear();
+    s.values.assign(names.size(), 0.0f); // sized once: the accessors point into it
+    s.refs.assign(names.size(), nullptr);
+    size_t i = 0;
+    for (const char* n : names) {
+        s.refNames.push_back(prefix + n);
         s.refs[i] = XPLMRegisterDataAccessor(s.refNames[i].c_str(), xplmType_Float, 0, nullptr, nullptr, getValue,
                                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                                              nullptr, &s.values[i], nullptr);
+        ++i;
     }
 }
 
@@ -170,8 +179,12 @@ void unregisterSystem(ParticleRain::System& s)
 
 void ParticleRain::registerDatarefs()
 {
-    registerSystem(main_, "xpparticles/pss/");
-    for (int i = 0; i < kMaxSegments; ++i) registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/");
+    registerSystem(main_, "xpparticles/pss/",
+                   {"speed", "alpha", "heading", "pitch", "near_side_rate", "near_below_rate", "near_above_rate",
+                    "near_w", "near_y0", "near_y1", "far_side_rate", "far_below_rate", "far_above_rate", "far_w",
+                    "far_y0", "far_y1"});
+    for (int i = 0; i < kMaxSegments; ++i)
+        registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/", {"rate", "speed", "alpha"});
 }
 
 void ParticleRain::unregisterDatarefs()
@@ -235,7 +248,6 @@ struct Layer {
     double emissive; // how much it glows by itself
     float tint[3];
     bool additive;   // ADD: only adds light (clear drops glinting); else BLEND (covers what's behind)
-    bool collide;    // die on hitting things (the aircraft), so rain stays outside
 };
 
 std::string particleBlock(const Layer& L, const std::string& mode)
@@ -259,68 +271,105 @@ std::string particleBlock(const Layer& L, const std::string& mode)
       << "\n\t1.000000\t" << L.tint[0] << "\t" << L.tint[1] << "\t" << L.tint[2] << "\nEND_KEYFRAME_TABLE\n";
     s << curve("GRAVITY_CURVE", 0) << curve("TURBULENCE", 0) << curve("DRAG_CURVE", 0) << curve("SPIN_CURVE", 0);
     s << curve("ELASTICITY", 1);
-    s << " COLLISION_MODE " << (L.collide ? "DIE" : "NONE") << "\nEND_PARTICLE\n";
+    s << " COLLISION_MODE " << "NONE\nEND_PARTICLE\n";
     return s.str();
 }
 
-// A box of half-size b around the emitter with an empty core of half-size c,
-// split into slabs. Particles move along -z (the object faces the way the
-// rain moves), so the slab upstream of the core (+z) is left out: nothing
-// starts where it would then travel through the core, i.e. past the camera.
-struct Slab {
-    double x0, x1, y0, y1, z0, z1;
-    double volume() const { return (x1 - x0) * (y1 - y0) * (z1 - z0); }
-};
-
-std::vector<Slab> hollowBox(double b, double c)
-{
-    c = std::min(std::max(c, 0.0), b * 0.9);
-    if (c <= 0) return {{-b, b, -b, b, -b, b}};
-    return {
-        {c, b, -b, b, -b, b},   {-b, -c, -b, b, -b, b},  // right, left
-        {-c, c, c, b, -b, b},   {-c, c, -b, -c, -b, b},  // top, bottom
-        {-c, c, -c, c, -b, -c},                         // front (downstream)
-    };
-}
-
-// Emitters for one layer, one per slab, each with a single sub-emitter (the
-// layout X-Plane's own files use; several sub-emitters in one emitter crashed
-// X-Plane 12.4). rateShare = this layer's share of the rate the system's rate
-// dataref gives. Adds the matching EMITTER lines for the OBJ to objLines.
-std::string emitters(const std::string& prefix, int type, double box, double core, double life, double rateShare,
-                     const std::string refs[3], std::string& objLines)
+// An emitter table with a random range lo..hi that moves linearly from
+// (lo0, hi0) at dataref value x0 to (lo1, hi1) at x1 (slot = the dataref).
+std::string keyed(const char* name, int slot, double x0, double lo0, double hi0, double x1, double lo1, double hi1)
 {
     std::ostringstream s;
     s.setf(std::ios::fixed);
     s.precision(6);
-    const std::vector<Slab> slabs = hollowBox(box, core);
-    double total = 0;
-    for (const Slab& sl : slabs) total += sl.volume();
-    int i = 0;
-    for (const Slab& sl : slabs) {
-        const double share = rateShare * sl.volume() / total;
-        const std::string name = prefix + "_" + std::to_string(i++);
-        objLines += "EMITTER " + name + " 0 0 0 0 0 0\n";
-        s << "EMITTER\n NAME " << name << "\n EMIT_MODE STREAM\n";
-        s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
-        // Slot 1: particles per second (dataref), scaled to this slab.
-        s << range("EMIT_RATE", 0, 0, 1, 200000, 200000 * share, 200000 * share);
-        // Slot 2: speed (m/s); each drop 12% slower or faster.
-        s << range("INITIAL_SPEED", 0, 0, 2, 200, 176, 224);
-        s << range("ROTATION_SPEED", 1, 1);
-        // Slightly different angles, so streaks aren't all parallel.
-        s << range("INITIAL_HEADING", -4, 4) << range("INITIAL_PITCH", -4, 4);
-        s << range("DX", sl.x0, sl.x1) << range("DY", sl.y0, sl.y1) << range("DZ", sl.z0, sl.z1);
-        s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
-        s << range("INITIAL_SIZE", 0.6, 1.4);
-        // Slot 3: opacity multiplier (dataref), with drop to drop variety.
-        s << range("INITIAL_ALPHA", 0, 0, 3, 1, 0.35, 1.0);
-        s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
-        s << "END_SUB_EMITTER\n";
-        s << "DATAREFS 4\nDREF \nDREF " << refs[0] << "\nDREF " << refs[1] << "\nDREF " << refs[2]
-          << "\nEND_EMITTER\n";
-    }
+    s << name << "\nSLOT " << slot << "\nINTERP_MODE LINEAR\n\t" << x0 << "\t" << lo0 << "\t" << hi0 << "\n\t" << x1
+      << "\t" << lo1 << "\t" << hi1 << "\nEND_KEYFRAME_TABLE\n";
     return s.str();
+}
+
+// One emitter (with a single sub-emitter: several in one emitter crashed
+// X-Plane 12.4) spawning in the box dx * dy * dz, which are keyframe tables.
+// drefs are the datarefs for slots 1.. in order: 1 = rate (particles/s),
+// 2 = speed (m/s), 3 = opacity multiplier, then whatever dx/dy/dz and, if
+// aimed, the emission heading (slot 6) and pitch (slot 7) use. Adds the
+// EMITTER line for the OBJ to objLines.
+std::string emitter(const std::string& name, int type, double life, const std::string& dx, const std::string& dy,
+                    const std::string& dz, bool aimed, const std::vector<std::string>& drefs, std::string& objLines)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    objLines += "EMITTER " + name + " 0 0 0 0 0 0\n";
+    s << "EMITTER\n NAME " << name << "\n EMIT_MODE STREAM\n";
+    s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
+    s << keyed("EMIT_RATE", 1, 0, 0, 0, 200000, 200000, 200000);
+    // Each drop 12% slower or faster.
+    s << keyed("INITIAL_SPEED", 2, 0, 0, 0, 200, 176, 224);
+    s << range("ROTATION_SPEED", 1, 1);
+    // Slightly different angles, so streaks aren't all parallel. Aimed:
+    // heading + 180 and pitch + 90 (degrees, in the object) from datarefs.
+    if (aimed)
+        s << keyed("INITIAL_HEADING", 6, 0, -184, -176, 360, 176, 184)
+          << keyed("INITIAL_PITCH", 7, 0, -94, -86, 180, 86, 94);
+    else
+        s << range("INITIAL_HEADING", -4, 4) << range("INITIAL_PITCH", -4, 4);
+    s << "DX\n" << dx << "DY\n" << dy << "DZ\n" << dz;
+    s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
+    s << range("INITIAL_SIZE", 0.6, 1.4);
+    s << keyed("INITIAL_ALPHA", 3, 0, 0, 0, 1, 0.35, 1.0);
+    s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
+    s << "END_SUB_EMITTER\n";
+    s << "DATAREFS " << drefs.size() + 1 << "\nDREF \n";
+    for (const std::string& d : drefs) s << "DREF " << d << "\n";
+    s << "END_EMITTER\n";
+    return s.str();
+}
+
+// Keyframe table bodies (after the DX/DY/DZ keyword) for emitter boxes.
+std::string fixedRange(double lo, double hi)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    s << "INTERP_MODE LINEAR\n\t0.000000\t" << lo << "\t" << hi << "\n\t1.000000\t" << lo << "\t" << hi
+      << "\nEND_KEYFRAME_TABLE\n";
+    return s.str();
+}
+std::string slotRange(int slot, double lo0, double hi0, double lo1, double hi1)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    s << "SLOT " << slot << "\nINTERP_MODE LINEAR\n\t0.000000\t" << lo0 << "\t" << hi0 << "\n\t1.000000\t" << lo1
+      << "\t" << hi1 << "\nEND_KEYFRAME_TABLE\n";
+    return s.str();
+}
+
+// One layer of the main rain: a box of half-size b around the instance that
+// leaves out a hole running right through it along z, the way the rain moves
+// past the camera (the object's -z). The hole is |x| < w, y0 < y < y1, set
+// every frame through datarefs (as 0..1 of the box), so nothing starts where
+// it would pass the camera or, from inside the aircraft, its fuselage.
+// Four emitters: left and right of the hole, and below and above it.
+// refs: side rate, below rate, above rate, w, y0, y1, then speed, alpha,
+// heading, pitch.
+std::string layerEmitters(const std::string& prefix, int type, double b, double life,
+                          const std::vector<std::string>& r, std::string& objLines)
+{
+    const std::string full = fixedRange(-b, b);
+    const std::string& speed = r[6];
+    const std::string& alpha = r[7];
+    std::string s;
+    // Slot 4: w; slot 5: y0 or y1.
+    s += emitter(prefix + "_left", type, life, slotRange(4, -b, 0, -b, -b), full, full, true,
+                 {r[0], speed, alpha, r[3], r[3], r[8], r[9]}, objLines);
+    s += emitter(prefix + "_right", type, life, slotRange(4, 0, b, b, b), full, full, true,
+                 {r[0], speed, alpha, r[3], r[3], r[8], r[9]}, objLines);
+    s += emitter(prefix + "_below", type, life, slotRange(4, 0, 0, -b, b), slotRange(5, -b, -b, -b, b), full, true,
+                 {r[1], speed, alpha, r[3], r[4], r[8], r[9]}, objLines);
+    s += emitter(prefix + "_above", type, life, slotRange(4, 0, 0, -b, b), slotRange(5, -b, b, b, b), full, true,
+                 {r[2], speed, alpha, r[3], r[5], r[8], r[9]}, objLines);
+    return s;
 }
 
 int maxFor(double count) { return std::min(kMaxParticles, std::max(50, static_cast<int>(count * 1.25))); }
@@ -339,22 +388,25 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
     const double nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
-    const double total = std::max(nearCount + farCount, 1.0);
     const double lit = clampd(p.particle_lit, 0, 1);
     // Rain is clear: greyish, and by default added as light rather than painted over the scene.
     const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
     const bool additive = p.particle_additive != 0;
-    const bool collide = p.particle_collision != 0;
 
     const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha,
-                         lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive, collide};
+                         lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
     const Layer farL = {"rain_far", maxFor(farCount), p.particle_far_width_m, p.particle_far_length,
-                        p.particle_far_alpha, lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive, collide};
+                        p.particle_far_alpha, lit, p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, additive};
 
     std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
-    s += emitters("rain_near", 0, nearBox, p.particle_core_m, life, nearCount / total, main_.refNames, objLines);
-    // The far layer starts outside the near layer's box.
-    s += emitters("rain_far", 1, farBox, nearBox, life, farCount / total, main_.refNames, objLines);
+    // Dataref order per layer for layerEmitters; see registerDatarefs.
+    const std::vector<std::string>& n = main_.refNames;
+    auto refsFor = [&](int base) {
+        return std::vector<std::string>{n[base],     n[base + 1], n[base + 2], n[base + 3], n[base + 4],
+                                        n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch]};
+    };
+    s += layerEmitters("rain_near", 0, nearBox, life, refsFor(kNear), objLines);
+    s += layerEmitters("rain_far", 1, farBox, life, refsFor(kFar), objLines);
     return s + kPssFooter;
 }
 
@@ -362,17 +414,17 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
                                      std::string& objLines)
 {
     const bool additive = p.particle_additive != 0;
-    const bool collide = p.particle_collision != 0;
     const std::string mode = billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double vol = std::pow(2.0 * seg.h, 3.0);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f);
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, collide};
-    const System& s = beams_[&seg - segments_.data()];
-    return pssHeader(tex) + particleBlock(L, mode) + emitters("beam", 0, seg.h, 0, life, 1.0, s.refNames, objLines) +
-           kPssFooter;
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
+    const System& sys = beams_[&seg - segments_.data()];
+    const std::string cube = fixedRange(-seg.h, seg.h);
+    return pssHeader(tex) + particleBlock(L, mode) +
+           emitter("beam", 0, life, cube, cube, cube, false, sys.refNames, objLines) + kPssFooter;
 }
 
 // ------------------------------------------------------------- lifetime
@@ -402,8 +454,10 @@ bool ParticleRain::load(System& s, const std::string& dir, const std::string& ba
         xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
         return false;
     }
-    const char* refs[] = {s.refNames[0].c_str(), s.refNames[1].c_str(), s.refNames[2].c_str(), nullptr};
-    s.inst = XPLMCreateInstance(s.obj, refs);
+    std::vector<const char*> refs;
+    for (const std::string& n : s.refNames) refs.push_back(n.c_str());
+    refs.push_back(nullptr);
+    s.inst = XPLMCreateInstance(s.obj, refs.data());
     if (!s.inst) xppLog("X-Plane could not create an instance of %s", rel.c_str());
     return s.inst != nullptr;
 }
@@ -454,8 +508,9 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     }
 
     // Near-layer density, which the beam rain matches.
-    const double nearBox = std::max(p.particle_box_m, 1.0f), core = clampd(p.particle_core_m, 0, nearBox * 0.9);
-    mainDensity_ = std::max(p.particle_count, 0.0f) / (std::pow(2 * nearBox, 3.0) - std::pow(2 * core, 3.0));
+    const double nearBox = std::max(p.particle_box_m, 1.0f);
+    mainDensity_ = std::max(p.particle_count, 0.0f) / std::pow(2 * nearBox, 3.0);
+    lastInside_ = -1;
 
     // Beam segments: cubes along each light's beam, each as wide as the beam
     // there, out to beam_length_m, starting beam_start_m from the light.
@@ -507,39 +562,187 @@ void ParticleRain::stop()
     for (System& s : beams_) unload(s);
 }
 
-// Positions a system's instance at pos, with its forward axis (-z, which the
-// emitters fire along) pointing along u, and hands it its dataref values.
-void ParticleRain::place(System& s, const Vec3& pos, const Vec3& u)
+namespace {
+
+Vec3 add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 scale(const Vec3& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+double len(const Vec3& a) { return std::sqrt(dot(a, a)); }
+
+// Object -> local rotation of an instance with heading psi, pitch theta and
+// roll phi (degrees), as X-Plane draws objects: Ry(-psi) * Rx(theta) * Rz(-phi).
+Vec3 rotate(double psi, double theta, double phi, const Vec3& v)
+{
+    const double h = -psi / kRadToDeg, p = theta / kRadToDeg, r = -phi / kRadToDeg;
+    const Vec3 a = {std::cos(r) * v.x - std::sin(r) * v.y, std::sin(r) * v.x + std::cos(r) * v.y, v.z};
+    const Vec3 b = {a.x, std::cos(p) * a.y - std::sin(p) * a.z, std::sin(p) * a.y + std::cos(p) * a.z};
+    return {std::cos(h) * b.x + std::sin(h) * b.z, b.y, -std::sin(h) * b.x + std::cos(h) * b.z};
+}
+
+// The fuselage as a box around the aircraft's reference point: half length,
+// width and height (m).
+struct Fuselage {
+    double hl, hw, hh;
+    const char* lengthFrom;
+};
+
+Fuselage fuselageOf(const FrameState& f, const Params& p)
+{
+    Fuselage fu;
+    if (p.cabin_half_length_m > 0) {
+        fu.hl = p.cabin_half_length_m;
+        fu.lengthFrom = "cabin_half_length_m";
+    } else if (f.acfSizeZ >= 2 && f.acfSizeZ <= 80) {
+        fu.hl = f.acfSizeZ;
+        fu.lengthFrom = "X-Plane's acf_size_z";
+    } else {
+        fu.hl = 20;
+        fu.lengthFrom = "the default";
+    }
+    fu.hw = std::max(p.cabin_half_width_m, 0.5f);
+    fu.hh = std::max(p.cabin_half_height_m, 0.5f);
+    return fu;
+}
+
+} // namespace
+
+// Positions a system's instance at pos with the given orientation, and hands
+// it its dataref values.
+void ParticleRain::place(System& s, const Vec3& pos, double psi, double theta, double phi)
 {
     if (!s.inst) return;
     XPLMDrawInfo_t di = {};
     di.structSize = sizeof(di);
-    const double h = std::sqrt(u.x * u.x + u.z * u.z);
-    if (h + std::fabs(u.y) > 1e-3) {
-        di.heading = static_cast<float>(std::atan2(u.x, -u.z) * kRadToDeg);
-        di.pitch = static_cast<float>(std::atan2(u.y, h) * kRadToDeg);
-    }
     di.x = static_cast<float>(pos.x);
     di.y = static_cast<float>(pos.y);
     di.z = static_cast<float>(pos.z);
-    XPLMInstanceSetPosition(s.inst, &di, s.values);
+    di.heading = static_cast<float>(psi);
+    di.pitch = static_cast<float>(theta);
+    di.roll = static_cast<float>(phi);
+    XPLMInstanceSetPosition(s.inst, &di, s.values.data());
+}
+
+// Same, with the forward axis (-z, which unaimed emitters fire along) along u.
+void ParticleRain::place(System& s, const Vec3& pos, const Vec3& u)
+{
+    const double h = std::sqrt(u.x * u.x + u.z * u.z);
+    double psi = 0, theta = 0;
+    if (h + std::fabs(u.y) > 1e-3) {
+        psi = std::atan2(u.x, -u.z) * kRadToDeg;
+        theta = std::atan2(u.y, h) * kRadToDeg;
+    }
+    place(s, pos, psi, theta, 0);
+}
+
+// The main rain around the camera. Its object is turned so that z runs the
+// way the rain moves past the camera, and each layer leaves out a hole along
+// z: around the camera, and in cockpit and cabin views around the fuselage,
+// so no drop starts where it would pass you or fall inside the aircraft.
+void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale)
+{
+    float* v = main_.values.data();
+    v[kSpeed] = static_cast<float>(len(u));
+    const float night = std::min(std::max(p.particle_night_visibility, 0.0f), 1.0f);
+    v[kAlpha] = night + (1.0f - night) * f.daylight;
+
+    // Motion of the drops relative to the camera: the axis of the hole.
+    Vec3 r = sub(u, f.cameraVel);
+    if (len(r) < 0.1) r = {0, -1, 0};
+    const Vec3 F = scale(r, 1.0 / len(r));
+    const Vec3 fwd = scale(f.acfBack, -1);
+    const double psi = std::hypot(F.x, F.z) > 1e-3 ? std::atan2(F.x, -F.z) * kRadToDeg
+                                                   : std::atan2(fwd.x, -fwd.z) * kRadToDeg;
+    const double theta = std::asin(clampd(F.y, -1, 1)) * kRadToDeg;
+    // Roll so that the object's y runs along the fuselage as seen down the
+    // hole, which keeps the hole around it narrow.
+    const Vec3 R0 = rotate(psi, theta, 0, {1, 0, 0}), U0 = rotate(psi, theta, 0, {0, 1, 0});
+    Vec3 yd = sub(fwd, scale(F, dot(fwd, F)));
+    if (len(yd) < 0.2) yd = sub(Vec3{0, 1, 0}, scale(F, F.y));
+    const double phi = len(yd) < 1e-3 ? 0.0 : std::atan2(dot(yd, R0), dot(yd, U0)) * kRadToDeg;
+    const Vec3 X = rotate(psi, theta, phi, {1, 0, 0}), Y = rotate(psi, theta, phi, {0, 1, 0}),
+               Z = rotate(psi, theta, phi, {0, 0, 1});
+
+    const double nearB = std::max(p.particle_box_m, 1.0f);
+    const double farB = std::max(p.particle_far_box_m, static_cast<float>(nearB) * 1.5f);
+    const double c = clampd(p.particle_core_m, 0, nearB * 0.9);
+    Vec3 origin = f.camera;
+    double w = c, y0 = -c, y1 = c;
+
+    const Fuselage fu = fuselageOf(f, p);
+    const bool inside = f.insideView && len(sub(f.camera, f.acfPos)) < fu.hl + 10;
+    if (inside) {
+        // The fuselage's outline seen down the hole, relative to the camera.
+        double xmin = 1e9, xmax = -1e9, ymin = 1e9, ymax = -1e9;
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (i & 1) ? fu.hw : -fu.hw),
+                                                  add(scale(f.acfUp, (i & 2) ? fu.hh : -fu.hh),
+                                                      scale(f.acfBack, (i & 4) ? fu.hl : -fu.hl))));
+            const Vec3 d = sub(corner, f.camera);
+            xmin = std::min(xmin, dot(d, X));
+            xmax = std::max(xmax, dot(d, X));
+            ymin = std::min(ymin, dot(d, Y));
+            ymax = std::max(ymax, dot(d, Y));
+        }
+        // The hole is symmetric in x: centre the boxes on the fuselage there.
+        const double cx = 0.5 * (xmin + xmax);
+        origin = add(origin, scale(X, cx));
+        w = std::max(0.5 * (xmax - xmin), std::fabs(cx) + c);
+        y0 = std::min(ymin, -c);
+        y1 = std::max(ymax, c);
+    }
+    if (static_cast<int>(inside) != lastInside_) {
+        lastInside_ = inside;
+        if (inside)
+            xppLog("Inside the aircraft: no rain within a fuselage %.1f m long, %.1f wide, %.1f high (length from %s; "
+                   "acf_size_z = %.1f)",
+                   2 * fu.hl, 2 * fu.hw, 2 * fu.hh, fu.lengthFrom, f.acfSizeZ);
+    }
+
+    // When moving, centre the boxes a little ahead along the hole, where the
+    // rain is coming from.
+    const double speed = len(f.cameraVel);
+    if (speed > 1.0) origin = add(origin, scale(Z, dot(f.cameraVel, Z) * 0.6 * nearB / speed));
+
+    auto layer = [&](int base, double B, double density, double lw, double ly0, double ly1) {
+        lw = clampd(lw, 0, B);
+        ly0 = clampd(ly0, -B, B);
+        ly1 = clampd(ly1, ly0, B);
+        const double depth = 2 * B;
+        v[base] = static_cast<float>(rateScale * density * (B - lw) * 2 * B * depth);
+        v[base + 1] = static_cast<float>(rateScale * density * 2 * lw * (ly0 + B) * depth);
+        v[base + 2] = static_cast<float>(rateScale * density * 2 * lw * (B - ly1) * depth);
+        v[base + 3] = static_cast<float>(lw / B);
+        v[base + 4] = static_cast<float>((ly0 + B) / (2 * B));
+        v[base + 5] = static_cast<float>((ly1 + B) / (2 * B));
+    };
+    const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
+    const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
+    layer(kNear, nearB, nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
+    // The far layer leaves out the near layer's box (and everything along it).
+    layer(kFar, farB, farCount / (std::pow(2 * farB, 3.0) - std::pow(2 * nearB, 3.0)), std::max(w, nearB),
+          std::min(y0, -nearB), std::max(y1, nearB));
+
+    // The drops fly along u (in the world), given to the emitters in the
+    // object's frame: heading + 180 and pitch + 90.
+    const double ux = dot(u, X), uy = dot(u, Y), uz = dot(u, Z);
+    v[kHeading] = static_cast<float>(std::atan2(ux, -uz) * kRadToDeg + 180.0);
+    v[kPitch] = static_cast<float>(std::atan2(uy, std::hypot(ux, uz)) * kRadToDeg + 90.0);
+    place(main_, origin, psi, theta, phi);
 }
 
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
     if (!main_.inst) return;
-    float& rate = main_.values[0];
+    const float life = std::max(p.particle_life_s, 0.1f);
+    const float precip = p.enabled != 0 ? f.precip : 0.0f;
+
     // Running fine for a while (including emitting, if it rains): not a crash.
-    if (!marker_.empty() && ++framesSinceLoad_ > 600 && rate > 0) {
+    if (!marker_.empty() && ++framesSinceLoad_ > 600 && precip > 0) {
         std::error_code ec;
         fs::remove(fs::u8path(marker_), ec);
         marker_.clear();
     }
-
-    const float life = std::max(p.particle_life_s, 0.1f);
-    const float precip = p.enabled != 0 ? f.precip : 0.0f;
-    const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles)) +
-                        std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
 
     // Particle velocity in the world: falling and drifting with the wind,
     // plus a share of the camera's reverse velocity so that streaks line up
@@ -547,45 +750,44 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     const double k = std::max(p.streak_align, 0.0f);
     const Vec3 u = {f.wind.x - k * f.cameraVel.x, f.wind.y - f.fallSpeed - k * f.cameraVel.y,
                     f.wind.z - k * f.cameraVel.z};
-    const float speed = static_cast<float>(std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z));
+    const float speed = static_cast<float>(len(u));
 
     // --- Main rain: lit by the sky; at night only particle_night_visibility
     // of it shows (X-Plane does not light particles with lamps).
-    const float night = std::min(std::max(p.particle_night_visibility, 0.0f), 1.0f);
-    rate = precip * count / life;
-    main_.values[1] = speed;
-    main_.values[2] = night + (1.0f - night) * f.daylight;
-    // Centre the spawn box a little ahead of the camera, where rain will be.
-    const double v = std::sqrt(f.cameraVel.x * f.cameraVel.x + f.cameraVel.y * f.cameraVel.y +
-                               f.cameraVel.z * f.cameraVel.z);
-    const double ahead = v > 1.0 ? 0.6 * std::max(p.particle_box_m, 1.0f) / v : 0.0;
-    place(main_, {f.camera.x + f.cameraVel.x * ahead, f.camera.y + f.cameraVel.y * ahead,
-                  f.camera.z + f.cameraVel.z * ahead},
-          u);
+    updateMain(f, p, u, precip / life);
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.
     const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
     const double falloff = std::max(p.beam_falloff_m, 1.0f);
+    const Fuselage fu = fuselageOf(f, p);
     for (size_t i = 0; i < segments_.size(); ++i) {
         const Segment& sg = segments_[i];
         const FrameState::Beam& B = f.beams[sg.beam];
         const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
                                (1.0f - 0.85f * f.daylight);
+        const Vec3 centre = add(B.pos, scale(B.dir, sg.d));
+        // From inside, a segment reaching into the fuselage would put rain in the cabin.
+        const Vec3 d = sub(centre, f.acfPos);
+        const bool inFuselage = f.insideView && std::fabs(dot(d, f.acfRight)) < fu.hw + sg.h &&
+                                std::fabs(dot(d, f.acfUp)) < fu.hh + sg.h &&
+                                std::fabs(dot(d, f.acfBack)) < fu.hl + sg.h;
         System& s = beams_[i];
         const double vol = std::pow(2.0 * sg.h, 3.0);
-        s.values[0] = strength > 0.01f
+        s.values[0] = strength > 0.01f && !inFuselage
                           ? static_cast<float>(precip * mainDensity_ * vol * std::max(p.beam_density, 0.0f) / life)
                           : 0.0f;
         s.values[1] = speed;
         s.values[2] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
-        place(s, {B.pos.x + B.dir.x * sg.d, B.pos.y + B.dir.y * sg.d, B.pos.z + B.dir.z * sg.d}, u);
+        place(s, centre, u);
     }
 
-    const int state = rate > 0 ? 1 : 0;
+    const int state = precip > 0 ? 1 : 0;
     if (state != lastState_) {
         lastState_ = state;
-        xppLog("Particle rain: %s (rate %.0f/s, speed %.1f m/s, precipitation %.2f, opacity x%.2f)",
-               state ? "emitting" : "idle", rate, speed, f.precip, main_.values[2]);
+        const float* v = main_.values.data();
+        xppLog("Particle rain: %s (near rate %.0f/s, speed %.1f m/s, precipitation %.2f, opacity x%.2f)",
+               state ? "emitting" : "idle", 2 * v[kNear] + v[kNear + 1] + v[kNear + 2], speed, f.precip,
+               v[kAlpha]);
     }
 }

@@ -64,6 +64,12 @@ struct FrameState {
     };
     static const int kNumBeams = 3;
     Beam beams[kNumBeams];
+
+    // The user's aircraft: reference point and body axes (local coordinates),
+    // whether the view is inside it, and X-Plane's size figure for it.
+    Vec3 acfPos, acfRight, acfUp, acfBack;
+    bool insideView = false;
+    float acfSizeZ = 0;
     int numLights = 0;
 
     // Debug values (exposed as read-only datarefs)
@@ -94,5 +100,6 @@ private:
     DataRef psi_, theta_, phi_;
     DataRef camX_, camY_, camZ_;
     DataRef sunPitch_, paused_;
+    DataRef viewExternal_, acfSizeZ_;
     DataRef landingRatio_, landingSwitch_, taxiRatio_, taxiSwitch_;
 };
