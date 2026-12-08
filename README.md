@@ -61,6 +61,9 @@ Only a change to the loader itself (`XPParticles.xpl`, rarely) needs a restart.
 - Read-only `xpparticles/debug/*` datarefs show what the plugin sees
   (precipitation amount, light switches, temperature, daylight).
 - Problems are written to `X-Plane 12/Log.txt` (lines start with `XPParticles:`).
+- **Write X-Plane survey** writes `XPParticles_survey.txt` next to the ini: X-Plane's
+  own rain settings (`sim/private/controls/rain/...`) with their values, and the
+  particle system (`.pss`) files X-Plane ships. Used for development.
 
 Useful knobs:
 

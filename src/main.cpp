@@ -4,6 +4,7 @@
 #include "renderer.h"
 #include "settings.h"
 #include "sim_state.h"
+#include "survey.h"
 
 #include "XPLMDataAccess.h"
 #include "XPLMDisplay.h"
@@ -110,7 +111,10 @@ void updateMenuChecks()
     XPLMCheckMenuItem(gMenu, gItemSolid, p.debug_solid != 0 ? xplm_Menu_Checked : xplm_Menu_Unchecked);
 }
 
-enum MenuItem { kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuReload, kMenuSave, kMenuReloadPlugin };
+enum MenuItem {
+    kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid,
+    kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey
+};
 
 void menuHandler(void*, void* itemRef)
 {
@@ -136,6 +140,11 @@ void menuHandler(void*, void* itemRef)
         applyOverrides();
         break;
     case kMenuSave: gSettings.save(gIniPath); break;
+    case kMenuSurvey: {
+        const char sep = gIniPath.find('\\') != std::string::npos ? '\\' : '/';
+        runSurvey(parentDir(gIniPath) + sep + "XPParticles_survey.txt");
+        return;
+    }
     case kMenuReloadPlugin:
         if (gHost) gHost->requestReload();
         return; // this code is about to be unloaded
@@ -163,6 +172,7 @@ void createMenu()
     XPLMAppendMenuSeparator(gMenu);
     add("Reload settings", kMenuReload);
     add("Save settings", kMenuSave);
+    add("Write X-Plane survey (XPParticles_survey.txt)", kMenuSurvey);
     if (gHost) {
         XPLMAppendMenuSeparator(gMenu);
         add("Reload plugin (load a new XPParticles_core)", kMenuReloadPlugin);
