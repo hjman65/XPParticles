@@ -23,6 +23,7 @@ namespace fs = std::filesystem;
 namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
+const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
@@ -418,7 +419,7 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::string mode = billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double vol = std::pow(2.0 * seg.h, 3.0);
-    const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f);
+    const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
@@ -527,9 +528,10 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
             // Start a few metres out: drops glowing right at the lamp sit in front of
             // the cockpit and flash in the pilot's face.
             double d = std::max(p.beam_start_m, 0.5f);
-            for (int n = 0; n < 8 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
+            for (int n = 0; n < 10 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
                 const double h = std::max(0.4, d * t / (1.0 - t));
-                segments_.push_back({b, d + h, h});
+                const double full = mainDensity_ * std::pow(2 * h, 3.0) * std::max(p.beam_density, 0.0f);
+                segments_.push_back({b, d + h, h, full > kBeamCap ? kBeamCap / full : 1.0});
                 d += 2 * h;
             }
         }
@@ -857,7 +859,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         }
         const BoxFrame& bf = frames[pick];
         float* v = beams_[i].values.data();
-        const double rate = strength > 0.01f ? precip * mainDensity_ * std::max(p.beam_density, 0.0f) / life : 0.0;
+        const double rate = strength > 0.01f ? precip * mainDensity_ * std::max(p.beam_density, 0.0f) * sg.thin / life : 0.0;
         setLayer(v, kNear, sg.h, rate, w, y0, y1);
         v[kSpeed] = speed;
         v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));

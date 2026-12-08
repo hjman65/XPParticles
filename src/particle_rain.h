@@ -55,6 +55,7 @@ private:
     struct Segment {
         int beam = 0;
         double d = 0, h = 0;
+        double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
     };
 
     bool load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
@@ -67,7 +68,7 @@ private:
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
     void updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale);
 
-    static const int kMaxSegments = 24;
+    static const int kMaxSegments = 30;
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;
