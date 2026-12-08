@@ -137,12 +137,20 @@ void menuHandler(void*, void* itemRef)
         p.force_snow = 1;
         break;
     case kMenuSolid: p.debug_solid = p.debug_solid != 0 ? 0.0f : 1.0f; break;
-    case kMenuReload:
+    case kMenuReload: {
+        // Keep the menu's test toggles: reloading is for trying new values
+        // while e.g. rain is forced.
+        const Params keep = p;
         restoreOverrides();
         gSettings.load(gIniPath);
+        p.enabled = keep.enabled;
+        p.force_precip = keep.force_precip;
+        p.force_snow = keep.force_snow;
+        p.debug_solid = keep.debug_solid;
         applyOverrides();
         if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p);
         break;
+    }
     case kMenuSave: gSettings.save(gIniPath); break;
     case kMenuSurvey: {
         const char sep = gIniPath.find('\\') != std::string::npos ? '\\' : '/';

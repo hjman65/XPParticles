@@ -213,45 +213,114 @@ std::string ParticleRain::billboardMode()
     return billboard_;
 }
 
-bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, const Params& p)
-{
-    const std::string mode = billboardMode();
-    const double box = std::max(p.particle_box_m, 1.0f);
-    const double life = std::max(p.particle_life_s, 0.1f);
-    const int maxParticles = std::min(kMaxParticles, std::max(100, static_cast<int>(p.particle_count * 1.2f)));
+namespace {
 
+// One kind of rain particle (a .pss PARTICLE block).
+struct Layer {
+    const char* name;
+    int maxParticles;
+    double width, length, alpha;
+};
+
+std::string particleBlock(const Layer& L, const std::string& mode, const Params& p)
+{
     std::ostringstream s;
     s.setf(std::ios::fixed);
     s.precision(6);
-    s << "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " << base << ".png\n";
-    s << "PARTICLE\n NAME rain\n MAX_PARTICLES " << maxParticles << "\n BILLBOARD_MODE " << mode
+    s << "PARTICLE\n NAME " << L.name << "\n MAX_PARTICLES " << L.maxParticles << "\n BILLBOARD_MODE " << mode
       << "\n BLEND_MODE BLEND\n TEX_CELLS_X 1\n TEX_CELLS_Y 1\n ANIM_CELL_START 0\n ANIM_CELL_COUNT 1\n"
          " ANIM_CELL_REPEAT 1\n ANIM_CELL_RANDOM 0\n";
     s << curve("ANIM_CELL_KF", 0);
-    s << curve("SIZE_CURVE", p.particle_width_m);
+    s << curve("SIZE_CURVE", L.width);
     // Fade in and out over the particle's life so particles don't pop.
-    s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t0.000000\n\t0.100000\t" << p.particle_alpha
-      << "\n\t0.800000\t" << p.particle_alpha << "\n\t1.000000\t0.000000\nEND_KEYFRAME_TABLE\n";
-    s << curve("LENGTH_CURVE", p.particle_length);
-    s << " DIFFUSE 1.000000\n AMBIENT 1.000000\n";
+    s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t0.000000\n\t0.150000\t" << L.alpha << "\n\t0.750000\t"
+      << L.alpha << "\n\t1.000000\t0.000000\nEND_KEYFRAME_TABLE\n";
+    s << curve("LENGTH_CURVE", L.length);
+    // Lower ambient/diffuse: rain in darkness should be dim, not evenly white.
+    const double lit = std::min(std::max(p.particle_lit, 0.0f), 1.0f);
+    s << " DIFFUSE " << lit << "\n AMBIENT " << lit << "\n";
     s << curve("EMISSIVE", p.particle_emissive);
-    s << "TINT\nINTERP_MODE LINEAR\n\t0.000000\t0.900000\t0.950000\t1.000000\n"
-         "\t1.000000\t0.900000\t0.950000\t1.000000\nEND_KEYFRAME_TABLE\n";
+    s << "TINT\nINTERP_MODE LINEAR\n\t0.000000\t0.880000\t0.930000\t1.000000\n"
+         "\t1.000000\t0.880000\t0.930000\t1.000000\nEND_KEYFRAME_TABLE\n";
     s << curve("GRAVITY_CURVE", 0) << curve("TURBULENCE", 0) << curve("DRAG_CURVE", 0) << curve("SPIN_CURVE", 0);
     s << curve("ELASTICITY", 1);
     s << " COLLISION_MODE NONE\nEND_PARTICLE\n";
+    return s.str();
+}
 
-    s << "EMITTER\n NAME rain\n EMIT_MODE STREAM\nSUB_EMITTER\n PARTICLE_TYPE 0\n";
-    // Slot 1: particles per second, slot 2: speed (m/s); both 1:1 with the dataref.
-    s << range("EMIT_RATE", 0, 0, 1, 20000, 20000, 20000);
-    s << range("INITIAL_SPEED", 0, 0, 2, 200, 200, 200);
-    s << range("ROTATION_SPEED", 1, 1);
-    s << range("INITIAL_HEADING", 0, 0) << range("INITIAL_PITCH", 0, 0);
-    s << range("DX", -box, box) << range("DY", -box, box) << range("DZ", -box, box);
-    s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
-    s << range("INITIAL_SIZE", 1, 1) << range("INITIAL_ALPHA", 1, 1);
-    s << range("TIME_TO_LIVE", life, life);
-    s << "END_SUB_EMITTER\nDATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
+// A box of half-size b around the emitter with an empty core of half-size c,
+// split into six slabs (each a sub-emitter with its share of the rate).
+struct Slab {
+    double x0, x1, y0, y1, z0, z1;
+    double volume() const { return (x1 - x0) * (y1 - y0) * (z1 - z0); }
+};
+
+std::vector<Slab> hollowBox(double b, double c)
+{
+    c = std::min(std::max(c, 0.0), b * 0.9);
+    if (c <= 0) return {{-b, b, -b, b, -b, b}};
+    return {
+        {c, b, -b, b, -b, b},   {-b, -c, -b, b, -b, b},  // right, left
+        {-c, c, c, b, -b, b},   {-c, c, -b, -c, -b, b},  // top, bottom
+        {-c, c, -c, c, c, b},   {-c, c, -c, c, -b, -c},  // back, front
+    };
+}
+
+// Sub-emitters for one layer. rateShare = this layer's share of the total
+// rate the dataref gives.
+std::string subEmitters(int type, double box, double core, double life, double rateShare)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    const std::vector<Slab> slabs = hollowBox(box, core);
+    double total = 0;
+    for (const Slab& sl : slabs) total += sl.volume();
+    for (const Slab& sl : slabs) {
+        const double share = rateShare * sl.volume() / total;
+        s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
+        // Slot 1: total particles per second (dataref), scaled to this slab.
+        s << range("EMIT_RATE", 0, 0, 1, 200000, 200000 * share, 200000 * share);
+        // Slot 2: speed (m/s); each drop 12% slower or faster.
+        s << range("INITIAL_SPEED", 0, 0, 2, 200, 176, 224);
+        s << range("ROTATION_SPEED", 1, 1);
+        // Slightly different angles, so streaks aren't all parallel.
+        s << range("INITIAL_HEADING", -4, 4) << range("INITIAL_PITCH", -4, 4);
+        s << range("DX", sl.x0, sl.x1) << range("DY", sl.y0, sl.y1) << range("DZ", sl.z0, sl.z1);
+        s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
+        // Drop to drop variety in width and brightness.
+        s << range("INITIAL_SIZE", 0.6, 1.4) << range("INITIAL_ALPHA", 0.35, 1.0);
+        s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
+        s << "END_SUB_EMITTER\n";
+    }
+    return s.str();
+}
+
+int maxFor(float count) { return std::min(kMaxParticles, std::max(100, static_cast<int>(count * 1.25f))); }
+
+} // namespace
+
+bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, const Params& p)
+{
+    const std::string mode = billboardMode();
+    const double life = std::max(p.particle_life_s, 0.1f);
+    const double nearBox = std::max(p.particle_box_m, 1.0f);
+    const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
+    const float nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
+    const double total = std::max(nearCount + farCount, 1.0f);
+
+    const Layer nearL = {"rain_near", maxFor(nearCount), p.particle_width_m, p.particle_length, p.particle_alpha};
+    const Layer farL = {"rain_far", maxFor(farCount), p.particle_far_width_m, p.particle_far_length,
+                        p.particle_far_alpha};
+
+    std::ostringstream s;
+    s << "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " << base << ".png\n";
+    s << particleBlock(nearL, mode, p) << particleBlock(farL, mode, p);
+    s << "EMITTER\n NAME rain\n EMIT_MODE STREAM\n";
+    s << subEmitters(0, nearBox, p.particle_core_m, life, nearCount / total);
+    // The far layer starts outside the near layer's box.
+    s << subEmitters(1, farBox, nearBox, life, farCount / total);
+    s << "DATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
     s << " TEX_CELLS_X 1\n TEX_CELLS_Y 1\nDATAREFS 0\nEND_PARTICLE_SYSTEM\n";
 
     std::ostringstream o;
@@ -326,7 +395,8 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     if (!inst_) return;
 
     const float life = std::max(p.particle_life_s, 0.1f);
-    const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
+    const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles)) +
+                        std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
     rate = p.enabled != 0 ? f.precip * count / life : 0.0f;
 
     // Particle velocity in the world: falling and drifting with the wind,
