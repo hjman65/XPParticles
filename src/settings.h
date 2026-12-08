@@ -15,6 +15,15 @@
     X(force_precip, -1.0f, "-1 = follow X-Plane weather; 0..1 = force this precipitation amount")      \
     X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
     X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
+    X(particle_rain, 1.0f, "1 = rain with X-Plane's own particle system (XP12), 0 = off")                 \
+    X(particle_count, 12000.0f, "Particles near the camera at full precipitation (max 16000)")           \
+    X(particle_life_s, 1.5f, "How long each particle lives (s); shorter = denser near the camera")       \
+    X(particle_box_m, 15.0f, "Particles start within this distance of the camera (m)")                  \
+    X(particle_width_m, 0.012f, "Streak width (m)")                                                     \
+    X(particle_length, 1.0f, "Streak length setting (axial billboards only; units unknown, test)")      \
+    X(particle_alpha, 0.35f, "Streak opacity 0..1")                                                     \
+    X(particle_emissive, 0.05f, "How much streaks glow by themselves (visible at night without lights)") \
+    X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \
     X(light_gain, 1.0f, "Multiplier on how strongly landing/taxi lights light up precipitation")       \

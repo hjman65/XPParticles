@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(XPParticles VERSION 0.2.2 LANGUAGES CXX)
+project(XPParticles VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,7 +67,8 @@ add_library(XPParticlesCore MODULE
     src/renderer.cpp
     src/settings.cpp
     src/sim_state.cpp
-    src/survey.cpp)
+    src/survey.cpp
+    src/particle_rain.cpp)
 xpp_plugin_target(XPParticlesCore XPParticles_core ${XPP_CORE_SUFFIX})
 
 # What X-Plane loads: a small loader that forwards to the core.

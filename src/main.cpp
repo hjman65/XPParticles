@@ -1,6 +1,7 @@
 // XPParticles: better in-world rain and snow for X-Plane 12.
 #include "host.h"
 #include "log.h"
+#include "particle_rain.h"
 #include "renderer.h"
 #include "settings.h"
 #include "sim_state.h"
@@ -23,10 +24,12 @@ namespace {
 Settings gSettings;
 SimState gSim;
 Renderer gRenderer;
+ParticleRain gParticles;
 std::string gIniPath;
 
 std::vector<XPLMDataRef> gOwnedRefs;
 bool gDrawBefore = false, gDrawAfter = false; // registered
+bool gEnabled = false; // between XPluginEnable and XPluginDisable
 int gDrawCalls = 0;
 bool gSawAfter = false;
 XPLMDataRef gModernDriver = nullptr;
@@ -138,6 +141,7 @@ void menuHandler(void*, void* itemRef)
         restoreOverrides();
         gSettings.load(gIniPath);
         applyOverrides();
+        if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p);
         break;
     case kMenuSave: gSettings.save(gIniPath); break;
     case kMenuSurvey: {
@@ -278,6 +282,13 @@ int drawCallback(XPLMDrawingPhase, int isBefore, void*)
     return 1;
 }
 
+// Moves the particle rain with the camera, every frame.
+float particleLoop(float, float, int, void*)
+{
+    gParticles.update(gSim.update(gSettings.p), gSettings.p);
+    return -1.0f;
+}
+
 // Says so in Log.txt if X-Plane never calls the 3D draw callback.
 float drawWatchdog(float, float, int, void*)
 {
@@ -307,6 +318,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
     }
     gSim.init();
     registerDatarefs();
+    gParticles.registerDatarefs(); // before the particle OBJ is loaded
     createMenu();
     xppLog("Started");
     return 1;
@@ -314,6 +326,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
 
 PLUGIN_API void XPluginStop(void)
 {
+    gParticles.unregisterDatarefs();
     if (gHost) {
         const Params& p = gSettings.p;
         gHost->haveTestState = 1;
@@ -339,6 +352,9 @@ PLUGIN_API int XPluginEnable(void)
            gDrawAfter ? "yes" : "NO",
            !gModernDriver ? "unknown" : (XPLMGetDatai(gModernDriver) ? "Vulkan/Metal" : "OpenGL"));
     XPLMRegisterFlightLoopCallback(drawWatchdog, 5.0f, nullptr);
+    gEnabled = true;
+    gParticles.start(parentDir(gIniPath), gSettings.p);
+    XPLMRegisterFlightLoopCallback(particleLoop, -1.0f, nullptr);
     applyOverrides();
     XPLMRegisterFlightLoopCallback(overrideLoop, 1.0f, nullptr);
     XPLMRegisterFlightLoopCallback(announceDatarefs, 1.0f, nullptr);
@@ -351,6 +367,9 @@ PLUGIN_API void XPluginDisable(void)
     if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
     gDrawBefore = gDrawAfter = false;
     XPLMUnregisterFlightLoopCallback(drawWatchdog, nullptr);
+    XPLMUnregisterFlightLoopCallback(particleLoop, nullptr);
+    gParticles.stop();
+    gEnabled = false;
     XPLMUnregisterFlightLoopCallback(overrideLoop, nullptr);
     XPLMUnregisterFlightLoopCallback(announceDatarefs, nullptr);
     restoreOverrides();

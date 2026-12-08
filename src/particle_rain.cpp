@@ -1,0 +1,365 @@
+#include "particle_rain.h"
+
+#include "log.h"
+
+#include "XPLMUtilities.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <system_error>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* kRateRef = "xpparticles/pss/rate";
+const char* kSpeedRef = "xpparticles/pss/speed";
+const int kMaxParticles = 16000; // X-Plane allows at most 16384 per type
+const double kRadToDeg = 180.0 / 3.14159265358979323846;
+
+// ------------------------------------------------------------------ PNG
+
+uint32_t crc32(const unsigned char* data, size_t n, uint32_t crc = 0)
+{
+    crc = ~crc;
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+void put32(std::vector<unsigned char>& v, uint32_t x)
+{
+    v.push_back(static_cast<unsigned char>(x >> 24));
+    v.push_back(static_cast<unsigned char>(x >> 16));
+    v.push_back(static_cast<unsigned char>(x >> 8));
+    v.push_back(static_cast<unsigned char>(x));
+}
+
+void chunk(std::vector<unsigned char>& png, const char* type, const std::vector<unsigned char>& data)
+{
+    put32(png, static_cast<uint32_t>(data.size()));
+    std::vector<unsigned char> td(type, type + 4);
+    td.insert(td.end(), data.begin(), data.end());
+    png.insert(png.end(), td.begin(), td.end());
+    put32(png, crc32(td.data(), td.size()));
+}
+
+// Uncompressed RGBA PNG (zlib "stored" blocks), so no zlib is needed.
+bool writePng(const std::string& path, int w, int h, const std::vector<unsigned char>& rgba)
+{
+    std::vector<unsigned char> raw;
+    for (int y = 0; y < h; ++y) {
+        raw.push_back(0); // filter: none
+        raw.insert(raw.end(), rgba.begin() + y * w * 4, rgba.begin() + (y + 1) * w * 4);
+    }
+    std::vector<unsigned char> z = {0x78, 0x01};
+    size_t pos = 0;
+    do {
+        const size_t n = std::min<size_t>(65535, raw.size() - pos);
+        z.push_back(pos + n == raw.size() ? 1 : 0);
+        z.push_back(static_cast<unsigned char>(n));
+        z.push_back(static_cast<unsigned char>(n >> 8));
+        z.push_back(static_cast<unsigned char>(~n));
+        z.push_back(static_cast<unsigned char>(~n >> 8));
+        z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
+        pos += n;
+    } while (pos < raw.size());
+    uint32_t a = 1, b = 0;
+    for (unsigned char c : raw) {
+        a = (a + c) % 65521;
+        b = (b + a) % 65521;
+    }
+    put32(z, (b << 16) | a);
+
+    std::vector<unsigned char> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    std::vector<unsigned char> ihdr;
+    put32(ihdr, static_cast<uint32_t>(w));
+    put32(ihdr, static_cast<uint32_t>(h));
+    ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0}); // 8-bit RGBA
+    chunk(png, "IHDR", ihdr);
+    chunk(png, "IDAT", z);
+    chunk(png, "IEND", {});
+
+    std::ofstream out(fs::u8path(path), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    return static_cast<bool>(out);
+}
+
+// A soft white streak along the texture's vertical axis.
+bool writeStreakTexture(const std::string& path)
+{
+    const int w = 16, h = 64;
+    std::vector<unsigned char> rgba(static_cast<size_t>(w * h * 4));
+    for (int y = 0; y < h; ++y) {
+        const double v = (y + 0.5) / h;
+        const double ends = std::sin(3.14159265 * v); // fade at both ends
+        for (int x = 0; x < w; ++x) {
+            const double u = (x + 0.5 - w * 0.5) / (w * 0.22);
+            const double a = std::exp(-u * u) * ends;
+            unsigned char* p = &rgba[static_cast<size_t>((y * w + x) * 4)];
+            p[0] = p[1] = p[2] = 255;
+            p[3] = static_cast<unsigned char>(std::lround(std::min(1.0, a) * 255.0));
+        }
+    }
+    return writePng(path, w, h, rgba);
+}
+
+// ------------------------------------------------------------------ PSS
+
+// A keyframe table that is constant over particle life.
+std::string curve(const char* name, double v)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    s << name << "\nINTERP_MODE LINEAR\n\t0.000000\t" << v << "\n\t1.000000\t" << v << "\nEND_KEYFRAME_TABLE\n";
+    return s.str();
+}
+
+// An emitter table with a random range, constant or driven by a dataref slot.
+std::string range(const char* name, double lo, double hi, int slot = 0, double x1 = 1.0, double lo1 = -1,
+                  double hi1 = -1)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    s << name << "\n";
+    if (slot > 0) s << "SLOT " << slot << "\n";
+    s << "INTERP_MODE LINEAR\n\t0.000000\t" << lo << "\t" << hi << "\n\t" << x1 << "\t" << (lo1 < 0 ? lo : lo1)
+      << "\t" << (hi1 < 0 ? hi : hi1) << "\nEND_KEYFRAME_TABLE\n";
+    return s.str();
+}
+
+} // namespace
+
+// ------------------------------------------------------------- datarefs
+
+namespace {
+float getRate(void* self) { return static_cast<ParticleRain*>(self)->rate; }
+float getSpeed(void* self) { return static_cast<ParticleRain*>(self)->speed; }
+
+XPLMDataRef registerRO(const char* name, XPLMGetDataf_f get, void* self)
+{
+    return XPLMRegisterDataAccessor(name, xplmType_Float, 0, nullptr, nullptr, get, nullptr, nullptr, nullptr,
+                                    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, self, nullptr);
+}
+} // namespace
+
+void ParticleRain::registerDatarefs()
+{
+    rateRef_ = registerRO(kRateRef, getRate, this);
+    speedRef_ = registerRO(kSpeedRef, getSpeed, this);
+}
+
+void ParticleRain::unregisterDatarefs()
+{
+    if (rateRef_) XPLMUnregisterDataAccessor(rateRef_);
+    if (speedRef_) XPLMUnregisterDataAccessor(speedRef_);
+    rateRef_ = speedRef_ = nullptr;
+}
+
+// ------------------------------------------------------------- files
+
+// The .pss keyword for "axial billboard" streaks isn't documented, so look
+// for it in the particle files X-Plane ships.
+std::string ParticleRain::billboardMode()
+{
+    if (billboardSearched_) return billboard_;
+    billboardSearched_ = true;
+
+    char sys[2048] = {0};
+    XPLMGetSystemPath(sys);
+    const fs::path root = fs::u8path(sys);
+    std::set<std::string> modes;
+    const fs::path dirs[] = {root / "Resources", root / "Aircraft" / "Laminar Research"};
+    for (const fs::path& dir : dirs) {
+        std::error_code ec;
+        fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::string ext = it->path().extension().u8string();
+            for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (ext != ".pss") continue;
+            std::ifstream in(it->path());
+            std::string line;
+            while (std::getline(in, line)) {
+                std::istringstream ls(line);
+                std::string key, val;
+                if (ls >> key >> val && key == "BILLBOARD_MODE") modes.insert(val);
+            }
+        }
+    }
+    std::string all;
+    for (const std::string& m : modes) all += (all.empty() ? "" : ", ") + m;
+    xppLog("Particle billboard modes used by X-Plane's own particle files: %s", all.empty() ? "none" : all.c_str());
+
+    billboard_ = "BILLBOARD";
+    for (const std::string& m : modes)
+        if (m.find("AXIAL") != std::string::npos) billboard_ = m;
+    if (billboard_ == "BILLBOARD")
+        xppLog("No axial billboard mode found; rain particles will be camera-facing sprites, not streaks");
+    else
+        xppLog("Rain particles use BILLBOARD_MODE %s", billboard_.c_str());
+    return billboard_;
+}
+
+bool ParticleRain::writeFiles(const std::string& dir, const std::string& base, const Params& p)
+{
+    const std::string mode = billboardMode();
+    const double box = std::max(p.particle_box_m, 1.0f);
+    const double life = std::max(p.particle_life_s, 0.1f);
+    const int maxParticles = std::min(kMaxParticles, std::max(100, static_cast<int>(p.particle_count * 1.2f)));
+
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(6);
+    s << "A\n1000\nPARTICLE_SYSTEM\n\n TEXTURE " << base << ".png\n";
+    s << "PARTICLE\n NAME rain\n MAX_PARTICLES " << maxParticles << "\n BILLBOARD_MODE " << mode
+      << "\n BLEND_MODE BLEND\n TEX_CELLS_X 1\n TEX_CELLS_Y 1\n ANIM_CELL_START 0\n ANIM_CELL_COUNT 1\n"
+         " ANIM_CELL_REPEAT 1\n ANIM_CELL_RANDOM 0\n";
+    s << curve("ANIM_CELL_KF", 0);
+    s << curve("SIZE_CURVE", p.particle_width_m);
+    // Fade in and out over the particle's life so particles don't pop.
+    s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t0.000000\n\t0.100000\t" << p.particle_alpha
+      << "\n\t0.800000\t" << p.particle_alpha << "\n\t1.000000\t0.000000\nEND_KEYFRAME_TABLE\n";
+    s << curve("LENGTH_CURVE", p.particle_length);
+    s << " DIFFUSE 1.000000\n AMBIENT 1.000000\n";
+    s << curve("EMISSIVE", p.particle_emissive);
+    s << "TINT\nINTERP_MODE LINEAR\n\t0.000000\t0.900000\t0.950000\t1.000000\n"
+         "\t1.000000\t0.900000\t0.950000\t1.000000\nEND_KEYFRAME_TABLE\n";
+    s << curve("GRAVITY_CURVE", 0) << curve("TURBULENCE", 0) << curve("DRAG_CURVE", 0) << curve("SPIN_CURVE", 0);
+    s << curve("ELASTICITY", 1);
+    s << " COLLISION_MODE NONE\nEND_PARTICLE\n";
+
+    s << "EMITTER\n NAME rain\n EMIT_MODE STREAM\nSUB_EMITTER\n PARTICLE_TYPE 0\n";
+    // Slot 1: particles per second, slot 2: speed (m/s); both 1:1 with the dataref.
+    s << range("EMIT_RATE", 0, 0, 1, 20000, 20000, 20000);
+    s << range("INITIAL_SPEED", 0, 0, 2, 200, 200, 200);
+    s << range("ROTATION_SPEED", 1, 1);
+    s << range("INITIAL_HEADING", 0, 0) << range("INITIAL_PITCH", 0, 0);
+    s << range("DX", -box, box) << range("DY", -box, box) << range("DZ", -box, box);
+    s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
+    s << range("INITIAL_SIZE", 1, 1) << range("INITIAL_ALPHA", 1, 1);
+    s << range("TIME_TO_LIVE", life, life);
+    s << "END_SUB_EMITTER\nDATAREFS 3\nDREF \nDREF " << kRateRef << "\nDREF " << kSpeedRef << "\nEND_EMITTER\n";
+    s << " TEX_CELLS_X 1\n TEX_CELLS_Y 1\nDATAREFS 0\nEND_PARTICLE_SYSTEM\n";
+
+    std::ostringstream o;
+    o << "I\n800\nOBJ\n\nTEXTURE \nPARTICLE_SYSTEM " << base << ".pss\nPOINT_COUNTS 0 0 0 0\n\n"
+      << "EMITTER rain 0 0 0 0 0 0\n";
+
+    const std::string pss = dir + base + ".pss", objPath = dir + base + ".obj";
+    std::ofstream ps(fs::u8path(pss), std::ios::trunc), os(fs::u8path(objPath), std::ios::trunc);
+    ps << s.str();
+    os << o.str();
+    const bool ok = writeStreakTexture(dir + base + ".png") && static_cast<bool>(ps) && static_cast<bool>(os);
+    files_[0] = objPath;
+    files_[1] = pss;
+    return ok;
+}
+
+// ------------------------------------------------------------- lifetime
+
+void ParticleRain::start(const std::string& pluginDir, const Params& p)
+{
+    stop();
+    if (p.particle_rain == 0) {
+        xppLog("Particle rain is off (particle_rain = 0)");
+        return;
+    }
+
+    const char sep = pluginDir.find('\\') != std::string::npos ? '\\' : '/';
+    const std::string dir = pluginDir + sep + "particles" + sep;
+    std::error_code ec;
+    fs::create_directories(fs::u8path(dir), ec);
+    // Old generated files. X-Plane caches files by path, so every start uses
+    // a new name.
+    for (fs::directory_iterator it(fs::u8path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().u8string().rfind("rain_", 0) == 0) fs::remove(it->path(), ec);
+    }
+    static unsigned counter = 0;
+    const std::string base =
+        "rain_" + std::to_string(static_cast<unsigned long>(std::time(nullptr)) % 100000) + "_" + std::to_string(++counter);
+    if (!writeFiles(dir, base, p)) {
+        xppLog("Could not write the particle files to %s", dir.c_str());
+        return;
+    }
+
+    // XPLMLoadObject wants a path relative to the X-Plane folder.
+    char sys[2048] = {0};
+    XPLMGetSystemPath(sys);
+    std::string rel = files_[0];
+    const std::string root = sys;
+    if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
+    obj_ = XPLMLoadObject(rel.c_str());
+    if (!obj_) {
+        xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
+        return;
+    }
+    const char* refs[] = {kRateRef, kSpeedRef, nullptr};
+    inst_ = XPLMCreateInstance(obj_, refs);
+    xppLog("Particle rain loaded from %s%s", rel.c_str(), inst_ ? "" : " (but the instance failed)");
+    lastState_ = -1;
+}
+
+void ParticleRain::stop()
+{
+    if (inst_) XPLMDestroyInstance(inst_);
+    if (obj_) XPLMUnloadObject(obj_);
+    inst_ = nullptr;
+    obj_ = nullptr;
+    rate = speed = 0;
+}
+
+void ParticleRain::update(const FrameState& f, const Params& p)
+{
+    if (!inst_) return;
+
+    const float life = std::max(p.particle_life_s, 0.1f);
+    const float count = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
+    rate = p.enabled != 0 ? f.precip * count / life : 0.0f;
+
+    // Particle velocity in the world: falling and drifting with the wind,
+    // plus a share of the camera's reverse velocity so that streaks line up
+    // with the flight path (radiating from ahead) rather than vertical.
+    const double k = std::max(p.streak_align, 0.0f);
+    Vec3 u = {f.wind.x - k * f.cameraVel.x, f.wind.y - f.fallSpeed - k * f.cameraVel.y,
+              f.wind.z - k * f.cameraVel.z};
+    const double len = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
+    speed = static_cast<float>(len);
+
+    // Point the object's forward axis (-z) along u; the emitter fires forward.
+    XPLMDrawInfo_t di = {};
+    di.structSize = sizeof(di);
+    if (len > 1e-3) {
+        di.heading = static_cast<float>(std::atan2(u.x, -u.z) * kRadToDeg);
+        di.pitch = static_cast<float>(std::atan2(u.y, std::sqrt(u.x * u.x + u.z * u.z)) * kRadToDeg);
+    }
+    // Centre the spawn box a little ahead of the camera, where rain will be.
+    const double v = std::sqrt(f.cameraVel.x * f.cameraVel.x + f.cameraVel.y * f.cameraVel.y +
+                               f.cameraVel.z * f.cameraVel.z);
+    const double ahead = v > 1.0 ? 0.6 * std::max(p.particle_box_m, 1.0f) / v : 0.0;
+    di.x = static_cast<float>(f.camera.x + f.cameraVel.x * ahead);
+    di.y = static_cast<float>(f.camera.y + f.cameraVel.y * ahead);
+    di.z = static_cast<float>(f.camera.z + f.cameraVel.z * ahead);
+
+    const float values[] = {rate, speed};
+    XPLMInstanceSetPosition(inst_, &di, values);
+
+    const int state = rate > 0 ? 1 : 0;
+    if (state != lastState_) {
+        lastState_ = state;
+        xppLog("Particle rain: %s (rate %.0f/s, speed %.1f m/s, precipitation %.2f)",
+               state ? "emitting" : "idle", rate, speed, f.precip);
+    }
+}

@@ -43,6 +43,7 @@ struct FrameState {
     float fallSpeed = 0;
 
     Vec3 wind;          // air-mass velocity, local coords (m/s)
+    Vec3 camera;        // camera position, local coords (m)
     Vec3 cameraVel;     // smoothed camera velocity, local coords (m/s)
     Vec3 windOffset;    // integrated wind drift (m), unbounded
     double fallOffset = 0; // integrated fall distance (m), unbounded

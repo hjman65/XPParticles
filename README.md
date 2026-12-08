@@ -48,6 +48,17 @@ white particles) carry over; other settings are read again from
 
 Only a change to the loader itself (`XPParticles.xpl`, rarely) needs a restart.
 
+## How the rain is drawn (X-Plane 12)
+
+X-Plane 12 doesn't call the plugin 3D drawing step (`xplm_Phase_Modern3D`) the
+original renderer used, so that renderer draws nothing there. Rain now uses
+X-Plane's own particle system: when enabled, the plugin writes a texture, a
+particle system (`.pss`) and an OBJ with one emitter into
+`plugins/XPParticles/particles/`, places the object around the camera every
+frame, and drives the emitter through two datarefs (`xpparticles/pss/rate`,
+`xpparticles/pss/speed`). The `particle_*` and `streak_align` settings shape it;
+**Reload settings** rewrites and reloads the files.
+
 ## Testing and tuning
 
 - **Plugins > XPParticles > Test: force rain / force snow** shows precipitation

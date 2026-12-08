@@ -250,6 +250,7 @@ const FrameState& SimState::update(const Params& p)
     } else {
         f_.cameraVel = planeVel;
     }
+    f_.camera = cam;
     lastCam_ = cam;
     haveLastCam_ = true;
 
