@@ -458,7 +458,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     mainDensity_ = std::max(p.particle_count, 0.0f) / (std::pow(2 * nearBox, 3.0) - std::pow(2 * core, 3.0));
 
     // Beam segments: cubes along each light's beam, each as wide as the beam
-    // there, out to beam_length_m.
+    // there, out to beam_length_m, starting beam_start_m from the light.
     segments_.clear();
     if (p.beam_rain != 0) {
         const float outer[FrameState::kNumBeams] = {p.landing_l_outer_deg, p.landing_r_outer_deg, p.taxi_outer_deg};
@@ -466,7 +466,9 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
         for (int b = 0; b < FrameState::kNumBeams; ++b) {
             if (power[b] <= 0) continue;
             const double t = std::tan(clampd(outer[b], 2, 40) * 3.14159265358979 / 180.0);
-            double d = 1.5;
+            // Start a few metres out: drops glowing right at the lamp sit in front of
+            // the cockpit and flash in the pilot's face.
+            double d = std::max(p.beam_start_m, 0.5f);
             for (int n = 0; n < 8 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
                 const double h = std::max(0.4, d * t / (1.0 - t));
                 segments_.push_back({b, d + h, h});
