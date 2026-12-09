@@ -32,8 +32,9 @@ const float kLightOn = 0.05f;   // a light's brightness ratio above this counts 
 const double kBeamTotal = 80000; // most drops in all beams together (40000 until v0.6.7; the v0.5.x crashes were the boxes' orientation, not the count)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
-// or kFar): side rate, below rate, above rate, hole w, y0, y1.
-enum { kSpeed, kAlpha, kHeading, kPitch, kNear, kFar = kNear + 6, kMainRefs = kFar + 6 };
+// or kFar): side rate, below rate, above rate, hole w, y0, y1, then the
+// hole's upwind plug: rate below y = 0, rate above it, where it starts in z.
+enum { kSpeed, kAlpha, kHeading, kPitch, kNear, kFar = kNear + 9, kMainRefs = kFar + 9 };
 const double kRadToDeg = 180.0 / 3.14159265358979323846;
 
 // ------------------------------------------------------------------ PNG
@@ -146,6 +147,11 @@ bool writeFlakeTexture(const std::string& path)
 // How far (degrees) each particle's direction strays from its box's: 9 for
 // rain (gusts), snow_flutter_deg for snow. Set by start() before writing.
 double gSpreadDeg = 9;
+// How much each particle's speed and life vary (+-, as a share): rain drops
+// differ a lot; snowflakes less, so how far one can go is better known.
+double gSpeedVar = 0.3, gLifeVar = 0.4;
+// Each particle's size, as a share of the layer's: snowflakes vary more.
+double gSizeLo = 0.4, gSizeHi = 1.6;
 
 // ------------------------------------------------------------------ PSS
 
@@ -210,8 +216,9 @@ void ParticleRain::registerDatarefs()
 {
     registerSystem(main_, "xpparticles/pss/",
                    {"speed", "alpha", "heading", "pitch", "near_side_rate", "near_below_rate", "near_above_rate",
-                    "near_w", "near_y0", "near_y1", "far_side_rate", "far_below_rate", "far_above_rate", "far_w",
-                    "far_y0", "far_y1"});
+                    "near_w", "near_y0", "near_y1", "near_plug_lo_rate", "near_plug_hi_rate", "near_plug_z",
+                    "far_side_rate", "far_below_rate", "far_above_rate", "far_w", "far_y0", "far_y1",
+                    "far_plug_lo_rate", "far_plug_hi_rate", "far_plug_z"});
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
@@ -336,7 +343,7 @@ std::string emitter(const std::string& name, int type, double life, const std::s
     s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
     s << keyed("EMIT_RATE", 1, 0, 0, 0, 200000, 200000, 200000);
     // Drops of different sizes fall at different speeds: up to 30% slower or faster.
-    s << keyed("INITIAL_SPEED", 2, 0, 0, 0, 200, 140, 260);
+    s << keyed("INITIAL_SPEED", 2, 0, 0, 0, 200, 200 * (1 - gSpeedVar), 200 * (1 + gSpeedVar));
     s << range("ROTATION_SPEED", 1, 1);
     // Slightly different angles, so streaks aren't all parallel. Aimed:
     // heading + 180 and pitch + 90 (degrees, in the object) from datarefs.
@@ -350,9 +357,9 @@ std::string emitter(const std::string& name, int type, double life, const std::s
         s << range("INITIAL_HEADING", -sp, sp) << range("INITIAL_PITCH", -sp, sp);
     s << "DX\n" << dx << "DY\n" << dy << "DZ\n" << dz;
     s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
-    s << range("INITIAL_SIZE", 0.4, 1.6);
+    s << range("INITIAL_SIZE", gSizeLo, gSizeHi);
     s << keyed("INITIAL_ALPHA", 3, 0, 0, 0, 1, 0.35, 1.0);
-    s << range("TIME_TO_LIVE", life * 0.6, life * 1.4);
+    s << range("TIME_TO_LIVE", life * (1 - gLifeVar), life * (1 + gLifeVar));
     s << "END_SUB_EMITTER\n";
     s << "DATAREFS " << drefs.size() + 1 << "\nDREF \n";
     for (const std::string& d : drefs) s << "DREF " << d << "\n";
@@ -406,6 +413,16 @@ std::string layerEmitters(const std::string& prefix, int type, double bx, double
                  true, {r[1], speed, alpha, r[3], r[4], r[8], r[9]}, objLines);
     s += emitter(prefix + "_above", type, life, slotRange(4, 0, 0, -bx, bx), slotRange(5, -by, by, by, by), fullZ,
                  true, {r[2], speed, alpha, r[3], r[5], r[8], r[9]}, objLines);
+    // The main layers also fill the hole where it is far enough upwind that
+    // nothing starting there lives to reach the camera or the fuselage
+    // (z > slot 8): in two parts, below and above y = 0 (slot 5: y0, y1).
+    if (r.size() >= 13) {
+        const std::string plugZ = slotRange(8, -bz, bz, bz, bz);
+        s += emitter(prefix + "_plug_lo", type, life, slotRange(4, 0, 0, -bx, bx), slotRange(5, -by, 0, by, 0), plugZ,
+                     true, {r[10], speed, alpha, r[3], r[4], r[8], r[9], r[12]}, objLines);
+        s += emitter(prefix + "_plug_hi", type, life, slotRange(4, 0, 0, -bx, bx), slotRange(5, 0, -by, 0, by), plugZ,
+                     true, {r[11], speed, alpha, r[3], r[5], r[8], r[9], r[12]}, objLines);
+    }
     return s;
 }
 
@@ -441,11 +458,24 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
     const std::vector<std::string>& n = main_.refNames;
     auto refsFor = [&](int base) {
         return std::vector<std::string>{n[base],     n[base + 1], n[base + 2], n[base + 3], n[base + 4],
-                                        n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch]};
+                                        n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch],
+                                        n[base + 6], n[base + 7], n[base + 8]};
     };
     s += layerEmitters("rain_near", 0, nearBox, nearBox, nearBox, life, refsFor(kNear), objLines);
     s += layerEmitters("rain_far", 1, farBox, farBox, farBox, life, refsFor(kFar), objLines);
     return s + kPssFooter;
+}
+
+// The density the beam particles match: the near layer's close to the
+// aircraft. For snow, further out the far layer's: it is much sparser (its
+// flakes are bigger), and matching the near layer all along the beam put
+// many more flakes in the lights than outside them (v0.8.2). Rain keeps the
+// near layer's: its drops are only seen in the lights.
+double ParticleRain::densityAt(const Segment& sg) const
+{
+    if (!snow_) return mainDensity_;
+    const double t = clampd((sg.d - nearBox_) / nearBox_, 0, 1);
+    return mainDensity_ + (std::min(farDensity_, mainDensity_) - mainDensity_) * t;
 }
 
 // A beam box's half-size along the beam (axis 0) or across it (axis 1):
@@ -468,7 +498,7 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::string mode = snow_ ? std::string("BILLBOARD") : billboardMode();
     const double life = std::max(p.beam_life_s, 0.1f);
     const double vol = segVolume(seg, p);
-    const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
+    const double count = densityAt(seg) * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
     const double width = snow_ ? p.beam_snow_size_m : p.particle_width_m;
@@ -580,6 +610,10 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     restartWanted_ = false;
     modeFrames_ = 0;
     gSpreadDeg = snow_ ? clampd(pIn.snow_flutter_deg, 0, 80) : 9.0;
+    gSpeedVar = snow_ ? 0.1 : 0.3;
+    gLifeVar = snow_ ? 0.2 : 0.4;
+    gSizeLo = snow_ ? std::min(clampd(pIn.snow_size_min, 0.05, 1), 1.0) : 0.4;
+    gSizeHi = snow_ ? clampd(pIn.snow_size_max, gSizeLo, 3) : 1.6;
     const Params p = effective(pIn);
     xppLog("Precipitation particles: %s", snow_ ? "snow (dots, snow_* settings)" : "rain (streaks)");
     if (p.particle_rain == 0) {
@@ -618,6 +652,11 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     // Near-layer density, which the beam rain matches.
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     mainDensity_ = std::max(p.particle_count, 0.0f) / std::pow(2 * nearBox, 3.0);
+    nearBox_ = nearBox;
+    {
+        const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
+        farDensity_ = std::max(p.particle_far_count, 0.0f) / std::pow(2 * farBox, 3.0);
+    }
     lastInside_ = -1;
 
     // From here until the rain has run a while, a crash is ours (see above).
@@ -693,7 +732,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
                     sg.vz = 0.5 * r;
                     sg.lift = -0.5 * r;
                 }
-                const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
+                const double full = densityAt(sg) * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
                 if (full > kBeamCap) sg.thin = kBeamCap / full;
                 sg.capped = full > kBeamCap;
                 segments_.push_back(sg);
@@ -716,7 +755,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
             for (Segment& sg : segments_) {
                 if (!beamDefs_[sg.beam].taxi) continue;
                 const double r = sg.index < static_cast<int>(ref.size()) && ref[sg.index] > 0 ? ref[sg.index] : sg.thin;
-                const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
+                const double full = densityAt(sg) * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
                 // At most twice the usual cap in one box.
                 const double t = std::min({r, 2 * kBeamCap / std::max(full, 1.0), 1.0});
                 sg.capped = t < 1;
@@ -740,7 +779,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
                 }
         }
         auto drops = [&](const Segment& sg) {
-            return mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
+            return densityAt(sg) * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         };
         double total = 0, capped = 0;
         for (const Segment& sg : segments_) {
@@ -926,8 +965,9 @@ Outline outline(const FrameState& f, const Fuselage& fu, const BoxFrame& b, cons
 }
 
 // Sets one layer's datarefs (see layerEmitters) for a box of half-size B with
-// the hole |x| < w, y0 < y < y1. rate = particles per second per m^3.
-void setLayer(float* v, int base, double B, double rate, double w, double y0, double y1)
+// the hole |x| < w, y0 < y < y1, filled again beyond z = zc (y0 <= 0 <= y1).
+// rate = particles per second per m^3.
+void setLayer(float* v, int base, double B, double rate, double w, double y0, double y1, double zc)
 {
     w = clampd(w, 0, B);
     y0 = clampd(y0, -B, B);
@@ -939,6 +979,10 @@ void setLayer(float* v, int base, double B, double rate, double w, double y0, do
     v[base + 3] = static_cast<float>(w / B);
     v[base + 4] = static_cast<float>((y0 + B) / (2 * B));
     v[base + 5] = static_cast<float>((y1 + B) / (2 * B));
+    zc = clampd(zc, -B, B);
+    v[base + 6] = static_cast<float>(rate * 2 * w * std::max(0.0, -y0) * (B - zc));
+    v[base + 7] = static_cast<float>(rate * 2 * w * std::max(0.0, y1) * (B - zc));
+    v[base + 8] = static_cast<float>((zc + B) / (2 * B));
 }
 
 // The drops fly along u (in the world): the emitters get it in the box's
@@ -1023,13 +1067,38 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     w += std::fabs(jx);
     y0 -= jy;
     y1 -= jy;
-    const double camY = -sy - jy; // the camera, relative to the shifted origin
-    setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
+    double camY = -sy - jy; // the camera, relative to the shifted origin
+
+    // The hole runs right through the boxes, also far upwind, where nothing
+    // that starts lives to reach the camera or the fuselage: with slanting
+    // snow, a wide empty gap on the windward side. Fill it again from zc,
+    // past the furthest a particle goes in its life (drops move along -z).
+    const double reachMax = len(sub(u, f.cameraVel)) * std::max(p.particle_life_s, 0.1f) * (1 + gLifeVar) *
+                            (1 + gSpeedVar);
+    double zEdge = dot(sub(f.camera, origin), b.Z) + c;
+    if (inside)
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (i & 1) ? fu.hw : -fu.hw),
+                                                  add(scale(f.acfUp, (i & 2) ? fu.hh : -fu.hh),
+                                                      scale(f.acfBack, (i & 4) ? fu.back : -fu.front))));
+            zEdge = std::max(zEdge, dot(sub(corner, origin), b.Z));
+        }
+    const double zc = zEdge + reachMax + 0.5;
+    if (zc < farB) {
+        // The fill comes in two parts, below and above y = 0, which must be
+        // in the hole: if it isn't, move the boxes along y until it is.
+        const double s = y0 > 0 ? y0 + 0.01 : y1 < 0 ? y1 - 0.01 : 0.0;
+        origin = add(origin, scale(b.Y, s));
+        y0 -= s;
+        y1 -= s;
+        camY -= s;
+    }
+    setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1, zc);
     // The far layer is sparse, so it may overlap the near box; it only keeps a
     // little further from the camera, where its wider streaks would look bold.
     const double c2 = std::min(nearB, 2 * c);
     setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2 + std::fabs(jx)),
-             std::min(y0, camY - c2), std::max(y1, camY + c2));
+             std::min(y0, camY - c2), std::max(y1, camY + c2), zc);
     setAim(v, b, u);
     place(main_, origin, b.psi, b.theta, b.phi);
 }
@@ -1267,7 +1336,7 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
                    fallback_ ? "light_* settings" : D.sources().c_str());
         }
         float* v = beams_[i].values.data();
-        const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
+        const double count = densityAt(sg) * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
         double rate = 0.5 * amount * count / beamLife; // per half of the box
         // Just switched on: the beam's full load of drops in the first two

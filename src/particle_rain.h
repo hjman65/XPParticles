@@ -104,6 +104,9 @@ private:
     long frame_ = 0;
     bool lightIsOn(size_t beam, float ratio);
     double mainDensity_ = 0; // near-layer particles per m^3 in full rain
+    double farDensity_ = 0;  // far-layer particles per m^3 in full rain
+    double nearBox_ = 10;    // near layer's half-size (m)
+    double densityAt(const Segment& sg) const;
     int lastInside_ = -1;
 
     std::string billboard_;

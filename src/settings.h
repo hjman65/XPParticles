@@ -85,7 +85,7 @@
     X(snow_far_width_m, 0.04f, "Snow, far layer: flake size (m); bigger so distant flakes show")       \
     X(snow_alpha, 0.4f, "Snow, near layer: flake opacity 0..1")                                       \
     X(snow_far_alpha, 0.22f, "Snow, far layer: flake opacity 0..1")                                     \
-    X(snow_life_s, 4.0f, "How long each flake lives (s); slow flakes need longer to fill the space")   \
+    X(snow_life_s, 2.5f, "How long each flake lives (s); shorter lets snow fill closer upwind of the aircraft")   \
     X(snow_lit, 0.9f, "How much scene light brightens snow, 0..1 (white flakes catch it)")            \
     X(snow_emissive, 0.03f, "How much flakes glow by themselves, so snow shows at night outside the lights") \
     X(snow_night_visibility, 0.25f, "How much of the snow shows at night outside the lights (0..1)")   \
@@ -93,7 +93,9 @@
     X(snow_flutter_deg, 15.0f, "How far each flake's path strays from straight (degrees): flutter")   \
     X(beam_snow_size_m, 0.025f, "Snow in the light beams: flake size (m)")                             \
     X(beam_snow_alpha, 0.5f, "Snow in the light beams: opacity at the brightest (0..1); lit flakes shine") \
-    X(beam_snow_density, 0.35f, "Snow in the light beams: flakes relative to the near layer (more = denser in the lights)") \
+    X(beam_snow_density, 0.7f, "Snow in the light beams: flakes relative to the snow around them (1 = as many; more = denser in the lights)") \
+    X(snow_size_min, 0.25f, "Smallest flakes, as a share of snow_width_m / snow_far_width_m")         \
+    X(snow_size_max, 1.6f, "Biggest flakes, as a share of snow_width_m / snow_far_width_m")           \
     X(beam_snow_life_s, 1.5f, "Snow in the light beams: how long each flake glows (s)")              \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
