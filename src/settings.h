@@ -14,6 +14,7 @@
     X(enabled, 1.0f, "1 = draw XPParticles precipitation, 0 = off")                                    \
     X(force_precip, -1.0f, "-1 = follow X-Plane weather; 0..1 = force this precipitation amount")      \
     X(force_snow, -1.0f, "-1 = rain/snow from outside temperature; 0 = always rain; 1 = always snow")  \
+    X(update_check, 2.0f, "At startup: 0 = don't look for updates; 1 = look and offer in the menu; 2 = install automatically") \
     X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
     X(particle_rain, 1.0f, "1 = rain with X-Plane's own particle system (XP12), 0 = off")                 \
     X(particle_count, 16000.0f, "Near layer: particles at full precipitation (max 16000)")             \

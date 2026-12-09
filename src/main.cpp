@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "sim_state.h"
 #include "survey.h"
+#include "updater.h"
 
 #include "XPLMDataAccess.h"
 #include "XPLMDisplay.h"
@@ -36,6 +37,7 @@ XPLMDataRef gModernDriver = nullptr;
 
 XPLMMenuID gMenu = nullptr;
 XPPHost* gHost = nullptr; // set when run by the loader (XPParticles.xpl)
+int gItemUpdate = -1;
 int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1;
 
 struct ActiveOverride {
@@ -116,7 +118,7 @@ void updateMenuChecks()
 
 enum MenuItem {
     kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid,
-    kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey
+    kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey, kMenuUpdate
 };
 
 void menuHandler(void*, void* itemRef)
@@ -160,6 +162,9 @@ void menuHandler(void*, void* itemRef)
     case kMenuReloadPlugin:
         if (gHost) gHost->requestReload();
         return; // this code is about to be unloaded
+    case kMenuUpdate:
+        updater::click();
+        return;
     default: break;
     }
     xppLog("Menu: enabled %g, force_precip %g, force_snow %g, debug_solid %g", p.enabled, p.force_precip,
@@ -188,6 +193,7 @@ void createMenu()
     if (gHost) {
         XPLMAppendMenuSeparator(gMenu);
         add("Reload plugin (load a new XPParticles_core)", kMenuReloadPlugin);
+        gItemUpdate = add(updater::menuText().c_str(), kMenuUpdate);
     }
     updateMenuChecks();
 }
@@ -299,6 +305,18 @@ float particleLoop(float, float, int, void*)
     return -1.0f;
 }
 
+// The updater's news, its menu item, and the reload once a new core is in place.
+float updaterLoop(float, float, int, void*)
+{
+    const bool reload = updater::poll();
+    if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, updater::menuText().c_str(), 0);
+    if (reload && gHost) {
+        gHost->requestReload(); // after this callback returns
+        return 0;
+    }
+    return 0.5f;
+}
+
 // Says so in Log.txt if X-Plane never calls the 3D draw callback.
 float drawWatchdog(float, float, int, void*)
 {
@@ -330,12 +348,22 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
     registerDatarefs();
     gParticles.registerDatarefs(); // before the particle OBJ is loaded
     createMenu();
-    xppLog("Started");
+    xppLog("Started v%s", XPP_VERSION);
+    // Updating replaces the core file, which only the loader can reload.
+    if (gHost) {
+        char path[2048] = {0};
+        XPLMGetPluginInfo(XPLMGetMyID(), nullptr, path, nullptr, nullptr);
+        updater::init(parentDir(gIniPath), parentDir(path));
+        if (gSettings.p.update_check != 0) updater::check(gSettings.p.update_check >= 2);
+        XPLMRegisterFlightLoopCallback(updaterLoop, 0.5f, nullptr);
+    }
     return 1;
 }
 
 PLUGIN_API void XPluginStop(void)
 {
+    XPLMUnregisterFlightLoopCallback(updaterLoop, nullptr);
+    updater::shutdown();
     gParticles.unregisterDatarefs();
     if (gHost) {
         const Params& p = gSettings.p;

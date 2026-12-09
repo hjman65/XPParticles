@@ -507,10 +507,11 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double width = snow_ ? std::max(static_cast<double>(p.beam_snow_size_m),
                                           seg.d * std::max(p.beam_snow_far_mrad, 0.0f) * 0.001)
                                : p.particle_width_m;
-    // Rain drops are full strength from birth (the beam fills at once when
-    // switched on); flakes fade in and out, or each one flashes.
+    // Full strength from birth: when the light comes on the beam is full at
+    // once, like a switch (snowflakes faded in in v0.8.4-0.8.5); they still
+    // fade out at the end of their life.
     const Layer L = {"beam", maxFor(count), width, snow_ ? width : p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, snow_};
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
     // halves emit, below and above stay empty.
@@ -1351,6 +1352,15 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         const size_t b = static_cast<size_t>(sg.beam);
         if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
             rate = std::max(rate, std::min(0.25 * amount * count / frameDt_, 90000.0));
+        else if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] > 2) {
+            // Those first drops all die within (1 +- gLifeVar) lives: none
+            // more until then, and as fast as they die while they do, so the
+            // beam stays as full instead of nearly doubling (most visible with
+            // slow, long-lived snowflakes).
+            const double t = onFrames_[b] * frameDt_ / beamLife;
+            if (t < 1 - gLifeVar) rate = 0;
+            else if (t < 1 + gLifeVar) rate /= 2 * gLifeVar;
+        }
         v[kNear] = strength > 0.01f ? static_cast<float>(rate) : 0.0f;
         v[kNear + 1] = v[kNear + 2] = 0;
         v[kNear + 3] = 0;

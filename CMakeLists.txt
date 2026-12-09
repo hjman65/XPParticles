@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(XPParticles VERSION 0.8.5 LANGUAGES CXX)
+project(XPParticles VERSION 0.8.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,8 +69,16 @@ add_library(XPParticlesCore MODULE
     src/sim_state.cpp
     src/survey.cpp
     src/particle_rain.cpp
-    src/aircraft_lights.cpp)
+    src/aircraft_lights.cpp
+    src/updater.cpp)
 xpp_plugin_target(XPParticlesCore XPParticles_core ${XPP_CORE_SUFFIX})
+target_compile_definitions(XPParticlesCore PRIVATE XPP_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+    target_link_libraries(XPParticlesCore PRIVATE winhttp)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(XPParticlesCore PRIVATE Threads::Threads)
+endif()
 
 # What X-Plane loads: a small loader that forwards to the core.
 add_library(XPParticles MODULE src/loader.cpp)
