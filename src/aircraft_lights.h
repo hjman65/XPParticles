@@ -38,6 +38,7 @@ struct AcfBeam {
     std::vector<Cond> conds;
     std::string condText; // for the log, and lamps merge only with the same
     int lights = 1; // how many of the aircraft's lights this beam stands for
+    double cd = 0;  // the lamp's intensity in candela, if the OBJ gives it (0 = unknown)
     std::string sources() const; // the brightness datarefs, for the log
 };
 

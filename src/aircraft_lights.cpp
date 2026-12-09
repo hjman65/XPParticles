@@ -109,6 +109,53 @@ struct Found {
     bool spill = false; // lights the scene (not only a glow seen from outside)
     std::vector<AcfBeam::Cond> conds;
     std::string condText;
+    double cd = 0;
+};
+
+// An OBJ animation transform: p' = R p + t.
+struct Xf {
+    double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    Vec3 t;
+    Vec3 point(const Vec3& p) const { return add3(dir(p), t); }
+    Vec3 dir(const Vec3& p) const
+    {
+        return {r[0][0] * p.x + r[0][1] * p.y + r[0][2] * p.z, r[1][0] * p.x + r[1][1] * p.y + r[1][2] * p.z,
+                r[2][0] * p.x + r[2][1] * p.y + r[2][2] * p.z};
+    }
+    static Vec3 add3(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+    // this * b: b applies first, as nested OBJ animations do.
+    Xf then(const Xf& b) const
+    {
+        Xf o;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) o.r[i][j] = r[i][0] * b.r[0][j] + r[i][1] * b.r[1][j] + r[i][2] * b.r[2][j];
+        o.t = point(b.t);
+        return o;
+    }
+    static Xf translate(const Vec3& v)
+    {
+        Xf o;
+        o.t = v;
+        return o;
+    }
+    static Xf rotate(Vec3 a, double deg)
+    {
+        Xf o;
+        const double n = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+        if (n < 1e-9) return o;
+        a = {a.x / n, a.y / n, a.z / n};
+        const double c = std::cos(deg * kPi / 180), s = std::sin(deg * kPi / 180), k = 1 - c;
+        o.r[0][0] = c + a.x * a.x * k;
+        o.r[0][1] = a.x * a.y * k - a.z * s;
+        o.r[0][2] = a.x * a.z * k + a.y * s;
+        o.r[1][0] = a.y * a.x * k + a.z * s;
+        o.r[1][1] = c + a.y * a.y * k;
+        o.r[1][2] = a.y * a.z * k - a.x * s;
+        o.r[2][0] = a.z * a.x * k - a.y * s;
+        o.r[2][1] = a.z * a.y * k + a.x * s;
+        o.r[2][2] = c + a.z * a.z * k;
+        return o;
+    }
 };
 
 double readRef(XPLMDataRef ref, int index)
@@ -166,6 +213,35 @@ AcfBeam::Ratio ratioRef(const std::string& spec, bool taxi, int index)
     return r;
 }
 
+// A dataref's current value from an OBJ's "name" or "name[i]" (0 if unknown).
+double objRef(const std::string& spec)
+{
+    std::string name = spec;
+    int index = -1;
+    const size_t br = spec.find('[');
+    if (br != std::string::npos) {
+        name = spec.substr(0, br);
+        index = std::atoi(spec.c_str() + br + 1);
+    }
+    if (name == "none" || name.empty()) return 0;
+    return readRef(XPLMFindDataRef(name.c_str()), index);
+}
+
+// Piecewise-linear value at v from (key, value) pairs, held at the ends.
+template <class T> T keyed(const std::vector<std::pair<double, T>>& k, double v, T (*lerp)(const T&, const T&, double))
+{
+    if (k.empty()) return T{};
+    if (v <= k.front().first) return k.front().second;
+    for (size_t i = 1; i < k.size(); ++i)
+        if (v <= k[i].first) {
+            const double span = k[i].first - k[i - 1].first;
+            return lerp(k[i - 1].second, k[i].second, span > 0 ? (v - k[i - 1].first) / span : 0);
+        }
+    return k.back().second;
+}
+double lerpD(const double& a, const double& b, double f) { return a + (b - a) * f; }
+Vec3 lerpV(const Vec3& a, const Vec3& b, double f) { return {a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f}; }
+
 void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out,
              std::vector<Found>& generic, int& lines)
 {
@@ -173,6 +249,19 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
     if (!in) return;
     const auto& defs = lightDefs();
     std::string line;
+    // The OBJ's animations (at the datarefs' current values), so each lamp
+    // sits and aims where the model puts it: add-ons place lamps with
+    // ANIM_trans / ANIM_rotate around them.
+    std::vector<Xf> xf(1);
+    std::vector<std::pair<double, Vec3>> transKeys;
+    std::vector<std::pair<double, double>> rotKeys;
+    std::string keyRef;
+    Vec3 rotAxis;
+    auto place = [&](Found& f, double x, double y, double z) {
+        const Vec3 p = xf.back().point({x, y, z});
+        f.pos = {p.x + offset.x - cg.x, p.y + offset.y - cg.y, p.z + offset.z - cg.z};
+        f.dir = xf.back().dir(f.dir);
+    };
     // ANIM_show / ANIM_hide in the open ANIM_begin blocks.
     std::vector<std::vector<std::pair<AcfBeam::Cond, std::string>>> anims;
     auto conditions = [&](Found& f) {
@@ -188,10 +277,60 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
         if (!(ls >> key)) continue;
         if (key == "ANIM_begin") {
             anims.emplace_back();
+            xf.push_back(xf.back());
             continue;
         }
         if (key == "ANIM_end") {
             if (!anims.empty()) anims.pop_back();
+            if (xf.size() > 1) xf.pop_back();
+            continue;
+        }
+        if (key == "ANIM_trans") {
+            double x1, y1, z1, x2, y2, z2, v1 = 0, v2 = 0;
+            std::string ref;
+            if (!(ls >> x1 >> y1 >> z1 >> x2 >> y2 >> z2)) continue;
+            ls >> v1 >> v2 >> ref;
+            double f = 0;
+            if (v2 != v1 && !ref.empty()) f = std::min(std::max((objRef(ref) - v1) / (v2 - v1), 0.0), 1.0);
+            xf.back() = xf.back().then(Xf::translate(lerpV({x1, y1, z1}, {x2, y2, z2}, f)));
+            continue;
+        }
+        if (key == "ANIM_rotate") {
+            double ax, ay, az, r1, r2, v1 = 0, v2 = 0;
+            std::string ref;
+            if (!(ls >> ax >> ay >> az >> r1 >> r2)) continue;
+            ls >> v1 >> v2 >> ref;
+            double f = 0;
+            if (v2 != v1 && !ref.empty()) f = std::min(std::max((objRef(ref) - v1) / (v2 - v1), 0.0), 1.0);
+            xf.back() = xf.back().then(Xf::rotate({ax, ay, az}, lerpD(r1, r2, f)));
+            continue;
+        }
+        if (key == "ANIM_trans_begin") {
+            transKeys.clear();
+            ls >> keyRef;
+            continue;
+        }
+        if (key == "ANIM_trans_key") {
+            double v, x, y, z;
+            if (ls >> v >> x >> y >> z) transKeys.push_back({v, {x, y, z}});
+            continue;
+        }
+        if (key == "ANIM_trans_end") {
+            xf.back() = xf.back().then(Xf::translate(keyed(transKeys, objRef(keyRef), lerpV)));
+            continue;
+        }
+        if (key == "ANIM_rotate_begin") {
+            rotKeys.clear();
+            ls >> rotAxis.x >> rotAxis.y >> rotAxis.z >> keyRef;
+            continue;
+        }
+        if (key == "ANIM_rotate_key") {
+            double v, a;
+            if (ls >> v >> a) rotKeys.push_back({v, a});
+            continue;
+        }
+        if (key == "ANIM_rotate_end") {
+            xf.back() = xf.back().then(Xf::rotate(rotAxis, keyed(rotKeys, objRef(keyRef), lerpD)));
             continue;
         }
         if (key == "ANIM_show" || key == "ANIM_hide") {
@@ -242,10 +381,13 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             f.dir = {std::atof(vals[dx].c_str()), std::atof(vals[dy].c_str()), std::atof(vals[dz].c_str())};
             f.rawWidth = (wi >= 0 && wi < static_cast<int>(vals.size())) ? std::atof(vals[wi].c_str()) : -1;
             const int index = (ii >= 0 && ii < static_cast<int>(vals.size())) ? std::atoi(vals[ii].c_str()) : 0;
-            f.pos = {x + offset.x - cg.x, y + offset.y - cg.y, z + offset.z - cg.z};
+            place(f, x, y, z);
             f.taxi = taxi;
             f.name = name;
-            for (const std::string& x : vals) f.raw += x + " ";
+            for (const std::string& x : vals) {
+                f.raw += x + " ";
+                if (x.size() > 2 && x.compare(x.size() - 2, 2, "cd") == 0) f.cd = std::atof(x.c_str());
+            }
             if (ii < 0) f.raw += "(no INDEX parameter: uses light 0)";
             f.spill = lower(name).find("_sp") != std::string::npos;
             f.half = halfAngle(f.rawWidth, taxi);
@@ -267,8 +409,8 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             if (!isBeamName(ref, taxi)) continue;
             ++lines;
             Found f;
-            f.pos = {x + offset.x - cg.x, y + offset.y - cg.y, z + offset.z - cg.z};
             f.dir = {dx, dy, dz};
+            place(f, x, y, z);
             f.rawWidth = semi;
             f.taxi = taxi;
             f.name = "LIGHT_SPILL_CUSTOM " + ref;
@@ -469,15 +611,39 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     // and taxi lights. Lights aimed sideways were glows on the 777.
     bool anySpill = false;
     for (const Found& f : found) anySpill |= f.spill;
-    const size_t before = found.size();
-    found.erase(std::remove_if(found.begin(), found.end(),
-                               [&](const Found& f) {
-                                   return (anySpill && !f.spill) || -f.dir.z < std::cos(kMaxAimDeg * kPi / 180);
-                               }),
-                found.end());
-    if (found.size() != before)
-        xppLog("  %d light(s) left out: %s aimed more than %.0f deg off the nose", static_cast<int>(before - found.size()),
-               anySpill ? "glows only, or" : "", kMaxAimDeg);
+    // A lamp's "_bb" part is the glow seen on the lamp (a wide cone); its
+    // lighting part ("_pm", "_sp") gives the real beam. Leave the glow out
+    // when the same lamp (same switch conditions) has a lighting part.
+    auto isGlow = [](const Found& f) {
+        const std::string n = lower(f.name);
+        return n.size() > 3 && n.compare(n.size() - 3, 3, "_bb") == 0;
+    };
+    auto hasLightingTwin = [&](const Found& g) {
+        for (const Found& f : found)
+            if (!isGlow(f) && f.condText == g.condText && lenv(subv(f.pos, g.pos)) < 1.0) return true;
+        return false;
+    };
+    std::vector<bool> drop(found.size(), false);
+    int glows = 0, aside = 0;
+    for (size_t i = 0; i < found.size(); ++i) {
+        const Found& f = found[i];
+        if ((anySpill && !f.spill) || (isGlow(f) && hasLightingTwin(f))) {
+            drop[i] = true;
+            ++glows;
+        } else if (-f.dir.z < std::cos(kMaxAimDeg * kPi / 180)) {
+            drop[i] = true;
+            ++aside;
+        }
+    }
+    {
+        std::vector<Found> kept;
+        for (size_t i = 0; i < found.size(); ++i)
+            if (!drop[i]) kept.push_back(found[i]);
+        found.swap(kept);
+    }
+    if (glows || aside)
+        xppLog("  left out: %d glow part(s) of lamps, %d light(s) aimed more than %.0f deg off the nose", glows, aside,
+               kMaxAimDeg);
     for (const Found& f : found) {
         AcfBeam* into = nullptr;
         for (AcfBeam& b : beams_)
@@ -494,6 +660,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
             b.ratios.push_back(f.ratio);
             b.conds = f.conds;
             b.condText = f.condText;
+            b.cd = f.cd;
             beams_.push_back(b);
             continue;
         }
@@ -504,6 +671,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
         into->dir = {d.x / lenv(d), d.y / lenv(d), d.z / lenv(d)};
         into->halfDeg = std::max(into->halfDeg, f.half);
         into->lights += 1;
+        into->cd = std::max(into->cd, f.cd);
 
     }
     // Landing lights first, then the most lamps.
@@ -520,10 +688,10 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     for (size_t i = 0; i < beams_.size(); ++i) {
         const AcfBeam& b = beams_[i];
         xppLog("  beam %d: %s, %d lamp(s) at %.1f m right, %.1f m up, %.1f m ahead of the CG, aimed %.1f deg down "
-               "and %.1f deg right, %.1f deg half-angle, on with %s",
+               "and %.1f deg right, %.1f deg half-angle, %.0f cd, on with %s",
                static_cast<int>(i), b.taxi ? "taxi" : "landing", b.lights, b.pos.x, b.pos.y, -b.pos.z,
                -std::asin(std::max(-1.0, std::min(1.0, b.dir.y))) * 180 / kPi,
-               std::atan2(b.dir.x, -b.dir.z) * 180 / kPi, b.halfDeg, b.sources().c_str());
+               std::atan2(b.dir.x, -b.dir.z) * 180 / kPi, b.halfDeg, b.cd, b.sources().c_str());
     }
     for (const Found& f : found) {
         if (f.rawWidth < 0) continue;

@@ -996,7 +996,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             const double lampAhead = dot(sub(lamp, f.acfPos), fwd);
             shift = std::max(0.0, fu.front - lampAhead) / std::max(dot(dir, fwd), 0.5);
         } else {
-            strength = (lightIsOn(sg.beam, AircraftLights::ratio(D)) ? 1.0f : 0.0f) * (D.taxi ? 0.6f : 1.0f);
+            // As bright as the lamp: candela from the OBJ (airliner landing
+            // lights ~765000), else a guess by kind.
+            const float k = D.cd > 0 ? static_cast<float>(clampd(std::sqrt(D.cd / 765000.0), 0.15, 1.0))
+                                     : (D.taxi ? 0.6f : 1.0f);
+            strength = (lightIsOn(sg.beam, AircraftLights::ratio(D)) ? 1.0f : 0.0f) * k;
         }
         strength *= 1.0f - 0.85f * f.daylight;
         const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
@@ -1030,7 +1034,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // Same fall as the main rain looks slower in the beams (longer streaks,
         // further away), so beam_speed_scale can speed it up.
         v[kSpeed] = speed * std::max(p.beam_speed_scale, 0.1f);
-        v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
+        // Dim right at the lamp (few drops cross the narrow beam there and
+        // the light is in your eyes), brightest some way out, fading far away.
+        const double rise = std::max(p.beam_rise_m, 0.1f);
+        const double up = (sg.d / rise) * (sg.d / rise);
+        v[kAlpha] = static_cast<float>(strength * up / (1.0 + up) / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
         setAim(v, bf, u);
         place(beams_[i], centre, bf.psi, bf.theta, bf.phi);
     }
