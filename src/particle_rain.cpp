@@ -142,7 +142,11 @@ bool writeBeamTexture(const std::string& path)
         const double v = ((y + 0.5) / h - 0.5) / 0.3;
         for (int x = 0; x < w; ++x) {
             const double u = (x + 0.5 - w * 0.5) / (w * 0.22);
-            const double a = std::exp(-u * u - v * v);
+            // Times a window that reaches exactly 0 at every edge: the bare
+            // Gaussian left ~6% at the top and bottom, which X-Plane's night
+            // exposure turned into hard-edged rectangles of haze (v0.7.2).
+            const double win = std::sin(3.14159265 * (x + 0.5) / w) * std::sin(3.14159265 * (y + 0.5) / h);
+            const double a = std::exp(-u * u - v * v) * win;
             unsigned char* p = &rgba[static_cast<size_t>((y * w + x) * 4)];
             p[0] = p[1] = p[2] = 255;
             p[3] = static_cast<unsigned char>(std::lround(std::min(1.0, a) * 255.0));
