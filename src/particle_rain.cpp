@@ -603,6 +603,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     segments_.clear();
     beamOn_.clear();
     lightOn_.clear();
+    lampState_.clear();
     {
         const double s0 = std::max(p.beam_start_m, 0.5f);
         const double s1 = std::max(static_cast<double>(p.beam_length_m), s0 + 1);
@@ -1031,7 +1032,23 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             // 0.33) and turnoff lights (12000 cd, 0.15) all but invisible.
             const float k = D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.5, 1.0))
                                      : (D.taxi ? 0.6f : 1.0f);
-            strength = (lightIsOn(sg.beam, AircraftLights::ratio(D)) ? 1.0f : 0.0f) * k;
+            const float r = AircraftLights::ratio(D);
+            strength = (lightIsOn(sg.beam, r) ? 1.0f : 0.0f) * k;
+            // Diagnostics: each lamp's switch datarefs as they change.
+            const size_t b = static_cast<size_t>(sg.beam);
+            if (lampState_.size() != beamDefs_.size()) {
+                lampState_.assign(beamDefs_.size(), std::string());
+                lampLogs_.assign(beamDefs_.size(), 0);
+            }
+            if (b < lampState_.size() && lampLogs_[b] < 60) {
+                const std::string st = AircraftLights::state(D);
+                if (st != lampState_[b]) {
+                    lampState_[b] = st;
+                    ++lampLogs_[b];
+                    xppLog("Beam rain: beam %d switches: %s, ratio %.2f -> %s", sg.beam, st.c_str(), r,
+                           strength > 0 ? "on" : "off");
+                }
+            }
         }
         strength *= 1.0f - 0.85f * f.daylight;
         const Vec3 centre = add(lamp, scale(dir, sg.d + shift));

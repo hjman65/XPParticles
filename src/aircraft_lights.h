@@ -34,6 +34,7 @@ struct AcfBeam {
         int index = -1;
         double lo = 0, hi = 0;
         bool show = true;
+        std::string name; // for the log
     };
     std::vector<Cond> conds;
     std::string condText; // for the log, and lamps merge only with the same
@@ -51,6 +52,9 @@ public:
     // Logs light switches and brightnesses turning on or off (diagnostics).
     static void watch();
     static float ratio(const AcfBeam& b); // 0 while the OBJ hides the lamp
+    // The lamp's show/hide datarefs now, e.g. "1-sim/anim/lightTaxiL = 1.0
+    // (shown)", rounded so it changes only when a switch moves (diagnostics).
+    static std::string state(const AcfBeam& b);
 
 private:
     std::string scannedPath_;

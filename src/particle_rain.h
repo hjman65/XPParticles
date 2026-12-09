@@ -92,6 +92,8 @@ private:
     std::vector<float> lastRatio_;
     std::vector<long> lightFrame_;
     std::vector<int> onFrames_; // frames each beam's light has been on (0 = off)
+    std::vector<std::string> lampState_; // each lamp's switch datarefs, last logged (diagnostics)
+    std::vector<int> lampLogs_;          // how many times each lamp was logged
     double lastTime_ = -1, frameDt_ = 1.0 / 30;
     long frame_ = 0;
     bool lightIsOn(size_t beam, float ratio);

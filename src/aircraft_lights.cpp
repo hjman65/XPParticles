@@ -341,6 +341,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             c.lo = std::min(v1, v2);
             c.hi = std::max(v1, v2);
             c.show = key == "ANIM_show";
+            c.name = ref;
             std::string name = ref;
             const size_t br = ref.find('[');
             if (br != std::string::npos) {
@@ -490,6 +491,22 @@ std::string AcfBeam::sources() const
     if (s.empty()) s = "?";
     if (!condText.empty()) s += "; " + condText;
     return s;
+}
+
+std::string AircraftLights::state(const AcfBeam& b)
+{
+    std::ostringstream s;
+    s.setf(std::ios::fixed);
+    s.precision(1);
+    bool shown = true;
+    for (const AcfBeam::Cond& c : b.conds) {
+        if (!c.ref) continue;
+        const double v = readRef(c.ref, c.index);
+        if (v >= c.lo && v <= c.hi) shown = c.show;
+        s << c.name << " = " << v << ", ";
+    }
+    s << (shown ? "shown" : "hidden");
+    return s.str();
 }
 
 float AircraftLights::ratio(const AcfBeam& b)
