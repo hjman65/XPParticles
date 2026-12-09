@@ -1085,6 +1085,22 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     if (!main_.inst) return;
     const float life = std::max(p.particle_life_s, 0.1f);
     const float precip = p.enabled != 0 ? f.precip : 0.0f;
+    // How hard it rains, from X-Plane's precipitation (0..1): the share of
+    // the most drops (a curve, so light rain still shows and heavy rain is
+    // the densest) and how opaque they are (drizzle's small drops are faint;
+    // snow keeps full opacity).
+    const float amount = precip > 0 ? std::pow(precip, clampd(p.rain_density_curve, 0.2, 2)) : 0.0f;
+    const float lightA = static_cast<float>(clampd(p.rain_light_opacity, 0, 1));
+    const float look = precip > 0 ? (lightA + (1 - lightA) * std::sqrt(precip)) * (1 - f.snowMix) + f.snowMix : 0.0f;
+    {
+        const int band = precip <= 0 ? 0 : precip < 0.15f ? 1 : precip < 0.4f ? 2 : precip < 0.7f ? 3 : 4;
+        if (band != loggedBand_) {
+            loggedBand_ = band;
+            static const char* names[] = {"none", "drizzle", "light", "moderate", "heavy"};
+            xppLog("Rain intensity: %s (X-Plane precipitation %.2f): %.0f%% of the drops, %.0f%% opacity, falling %.1f m/s",
+                   names[band], precip, 100 * amount, 100 * look, f.fallSpeed);
+        }
+    }
 
     // Running fine for a while (including emitting, if it rains): not a crash.
     if (!marker_.empty() && ++framesSinceLoad_ > 600 && precip > 0) {
@@ -1124,7 +1140,8 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
     // --- Main rain: lit by the sky; at night only particle_night_visibility
     // of it shows (X-Plane does not light particles with lamps).
-    updateMain(f, p, u, precip / life);
+    updateMain(f, p, u, amount / life);
+    main_.values[kAlpha] *= look;
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.
@@ -1205,19 +1222,19 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         float* v = beams_[i].values.data();
         const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
-        double rate = 0.5 * precip * count / beamLife; // per half of the box
+        double rate = 0.5 * amount * count / beamLife; // per half of the box
         // Just switched on: the beam's full load of drops in the first two
         // frames, so it is full at once rather than filling over a drop's life.
         const size_t b = static_cast<size_t>(sg.beam);
         if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
-            rate = std::max(rate, std::min(0.25 * precip * count / frameDt_, 90000.0));
+            rate = std::max(rate, std::min(0.25 * amount * count / frameDt_, 90000.0));
         v[kNear] = strength > 0.01f ? static_cast<float>(rate) : 0.0f;
         if (p.beam_haze != 0) {
             double size, hazeCount;
             hazeOf(sg, p, size, hazeCount);
-            double hr = 0.5 * precip * hazeCount / kHazeLife;
+            double hr = 0.5 * amount * hazeCount / kHazeLife;
             if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
-                hr = std::max(hr, std::min(0.25 * precip * hazeCount / frameDt_, 5000.0));
+                hr = std::max(hr, std::min(0.25 * amount * hazeCount / frameDt_, 5000.0));
             v[kHazeRate] = strength > 0.01f ? static_cast<float>(hr) : 0.0f;
             v[kHazeSpeed] = kHazeDrift;
         }
@@ -1230,7 +1247,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // Dimmer right at the lamp, brightest some way out, fading far away;
         // scaled so the brightest point is full strength (beam_alpha).
         const double peak = D.taxi ? glowPeakTaxi : glowPeak;
-        v[kAlpha] = static_cast<float>(strength * glow(sg.d, p, D.taxi) / peak);
+        v[kAlpha] = static_cast<float>(strength * glow(sg.d, p, D.taxi) / peak * look);
         setAim(v, bf, u);
         // A random shift every frame, as for the main rain (no lines of drops),
         // which also softens the edges between boxes.

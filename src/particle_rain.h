@@ -109,6 +109,7 @@ private:
     std::string billboard_;
     bool billboardSearched_ = false;
     int lastState_ = -1;
+    int loggedBand_ = -1; // last rain intensity written to the log
     double loggedWind_ = -1, loggedWindFrom_ = 0; // last wind written to the log
     std::string marker_; // crash-guard file, removed once the rain has run a while
     int framesSinceLoad_ = 0;

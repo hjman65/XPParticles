@@ -79,6 +79,9 @@
     X(drop_size_mm, 2.0f, "Average raindrop diameter (mm)")                                            \
     X(snow_size_mm, 8.0f, "Average snowflake diameter (mm)")                                           \
     X(rain_fall_mps, 14.0f, "Raindrop fall speed in heavy rain (m/s), beam rain too; light rain falls slower")         \
+    X(rain_light_fall, 0.3f, "Drizzle falls at this share of rain_fall_mps; heavier rain faster (0..1)")         \
+    X(rain_density_curve, 0.6f, "Drops = X-Plane's precipitation to this power: below 1 = light rain shows more drops") \
+    X(rain_light_opacity, 0.45f, "Opacity of the lightest rain, as a share of heavy rain's (0..1)")         \
     X(snow_fall_mps, 1.2f, "Snowflake fall speed (m/s)")                                               \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \

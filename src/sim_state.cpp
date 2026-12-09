@@ -228,8 +228,10 @@ const FrameState& SimState::update(const Params& p)
         f_.snowMix = smoothstep(p.snow_temp_c + 1.5f, p.snow_temp_c - 1.5f, f_.dbgTempC);
     }
 
-    // Light rain has smaller, slower drops.
-    const float rainFall = p.rain_fall_mps * (0.6f + 0.4f * f_.precip);
+    // Light rain has smaller, slower drops: drizzle falls at rain_light_fall
+    // of the heavy-rain speed (real drizzle ~2-3 m/s, heavy rain ~9).
+    const float lightFall = clamp01(p.rain_light_fall);
+    const float rainFall = p.rain_fall_mps * (lightFall + (1.0f - lightFall) * std::sqrt(f_.precip));
     f_.fallSpeed = rainFall + (p.snow_fall_mps - rainFall) * f_.snowMix;
 
     // --- Air mass motion: precipitation drifts with the wind and falls.
