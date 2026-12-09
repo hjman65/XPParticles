@@ -1013,7 +1013,9 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         v[kNear + 1] = v[kNear + 2] = 0;
         v[kNear + 3] = 0;
         v[kNear + 4] = v[kNear + 5] = 0.5f;
-        v[kSpeed] = speed;
+        // Same fall as the main rain looks slower in the beams (longer streaks,
+        // further away), so beam_speed_scale can speed it up.
+        v[kSpeed] = speed * std::max(p.beam_speed_scale, 0.1f);
         v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
         setAim(v, bf, u);
         place(beams_[i], centre, bf.psi, bf.theta, bf.phi);

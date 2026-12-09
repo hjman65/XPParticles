@@ -42,7 +42,8 @@
     X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \
     X(beam_from_aircraft, 1.0f, "1 = beam rain follows the aircraft's own landing/taxi lights (from its files); 0 = the light_* settings") \
     X(beam_shape, 1.0f, "1 = beam rain boxes long and narrow along each beam; 0 = cubes") \
-    X(beam_streak_length, 0.15f, "Streak length of rain in the light beams, roughly seconds of fall (longer = less like snow)") \
+    X(beam_speed_scale, 1.4f, "Beam rain falls this many times faster than the rest, so it looks as fast (1 = same speed)") \
+    X(beam_streak_length, 0.10f, "Streak length of rain in the light beams, roughly seconds of fall (longer = less like snow)") \
     X(beam_life_s, 0.4f, "How long each drop in a light beam glows (s); short keeps it inside the beam") \
     X(beam_start_m, 3.0f, "Beam rain starts this far from each light (m); for the light_* settings, from the nose") \
     X(beam_length_m, 80.0f, "How far along each beam rain is lit (m)")                                \
