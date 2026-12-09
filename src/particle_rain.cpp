@@ -568,7 +568,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
         if (p.beam_from_aircraft != 0) {
             // An exception must never reach X-Plane: that crashes it.
             try {
-                beamDefs_ = acfLights_.scan(maxBeams);
+                beamDefs_ = acfLights_.scan(maxBeams, retry);
             } catch (const std::exception& e) {
                 xppLog("Could not read the aircraft's lights (%s)", e.what());
                 beamDefs_.clear();
@@ -925,6 +925,7 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
     ++frame_;
+    if (p.beam_rain != 0) AircraftLights::watch();
     if (!main_.inst) return;
     const float life = std::max(p.particle_life_s, 0.1f);
     const float precip = p.enabled != 0 ? f.precip : 0.0f;

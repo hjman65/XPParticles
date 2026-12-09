@@ -35,7 +35,9 @@ class AircraftLights {
 public:
     // Reads the user's aircraft's files if it changed since the last scan.
     // Returns the beams (empty if none were found).
-    const std::vector<AcfBeam>& scan(int maxBeams);
+    const std::vector<AcfBeam>& scan(int maxBeams, bool force);
+    // Logs light switches and brightnesses turning on or off (diagnostics).
+    static void watch();
     static float ratio(const AcfBeam& b);
 
 private:

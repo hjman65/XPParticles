@@ -134,7 +134,8 @@ AcfBeam::Ratio ratioRef(const std::string& spec, bool taxi, int index)
     return r;
 }
 
-void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out, int& lines)
+void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out,
+             std::vector<Found>& generic, int& lines)
 {
     std::ifstream in(file);
     if (!in) return;
@@ -149,8 +150,12 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             double x, y, z;
             if (!(ls >> name >> x >> y >> z)) continue;
             bool taxi;
-            if (!isBeamName(name, taxi)) continue;
-            ++lines;
+            // Generic lights: only logged (add-ons often drive their landing
+            // lights with them), not used yet.
+            const bool isGeneric = lower(name).find("generic") != std::string::npos;
+            if (!isGeneric && !isBeamName(name, taxi)) continue;
+            if (isGeneric) taxi = false;
+            else ++lines;
             auto d = defs.find(name);
             if (d == defs.end()) continue;
             std::vector<std::string> vals;
@@ -174,6 +179,11 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             f.spill = lower(name).find("_sp") != std::string::npos;
             f.half = halfAngle(f.rawWidth, taxi);
             f.ratio = ratioRef("", taxi, index);
+            if (isGeneric) {
+                f.ratio.name = "generic_lights_brightness_ratio[" + std::to_string(index) + "]";
+                if (lenv(f.dir) > 1e-6) generic.push_back(f);
+                continue;
+            }
             if (lenv(f.dir) > 1e-6) out.push_back(f);
         } else if (key == "LIGHT_SPILL_CUSTOM") {
             // x y z r g b a size dx dy dz semi dataref
@@ -200,6 +210,63 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
 }
 
 } // namespace
+
+// Logs X-Plane's light switches and brightnesses going on (above 0.5) or
+// off, so the user can flip each switch and see which one moves. Lights
+// that keep blinking (beacons, strobes) are muted after a few changes.
+void AircraftLights::watch()
+{
+    struct Watched {
+        const char* name;
+        XPLMDataRef ref;
+        std::vector<signed char> on;
+        std::vector<int> changes;
+    };
+    static const char* names[] = {"sim/flightmodel2/lights/landing_lights_brightness_ratio",
+                                  "sim/cockpit2/switches/landing_lights_switch",
+                                  "sim/flightmodel2/lights/taxi_lights_brightness_ratio",
+                                  "sim/cockpit2/switches/taxi_light_on",
+                                  "sim/flightmodel2/lights/generic_lights_brightness_ratio",
+                                  "sim/cockpit2/switches/generic_lights_switch"};
+    static std::vector<Watched> w;
+    if (w.empty())
+        for (const char* n : names) w.push_back({n, XPLMFindDataRef(n), {}, {}});
+    for (Watched& d : w) {
+        if (!d.ref) continue;
+        const XPLMDataTypeID t = XPLMGetDataRefTypes(d.ref);
+        float v[128] = {0};
+        int n = 0;
+        if (t & xplmType_FloatArray) n = XPLMGetDatavf(d.ref, v, 0, 128);
+        else if (t & xplmType_IntArray) {
+            int iv[128] = {0};
+            n = XPLMGetDatavi(d.ref, iv, 0, 128);
+            for (int i = 0; i < n; ++i) v[i] = static_cast<float>(iv[i]);
+        } else if (t & xplmType_Float) {
+            v[0] = XPLMGetDataf(d.ref);
+            n = 1;
+        } else if (t & xplmType_Int) {
+            v[0] = static_cast<float>(XPLMGetDatai(d.ref));
+            n = 1;
+        }
+        n = std::min(std::max(n, 0), 128);
+        if (static_cast<int>(d.on.size()) != n) {
+            d.on.assign(n, -1);
+            d.changes.assign(n, 0);
+        }
+        for (int i = 0; i < n; ++i) {
+            const signed char on = v[i] > 0.5f;
+            if (d.on[i] == on) continue;
+            const bool first = d.on[i] < 0;
+            d.on[i] = on;
+            if (first || d.changes[i] > 8) continue;
+            if (++d.changes[i] > 8) {
+                xppLog("Light watch: %s[%d] keeps blinking; no longer logged", d.name, i);
+                continue;
+            }
+            xppLog("Light watch: %s[%d] %s", d.name, i, on ? "ON" : "off");
+        }
+    }
+}
 
 std::string AcfBeam::sources() const
 {
@@ -228,11 +295,11 @@ float AircraftLights::ratio(const AcfBeam& b)
     return std::min(std::max(best, 0.0f), 1.0f);
 }
 
-const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
+const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
 {
     char file[512] = {0}, path[2048] = {0};
     XPLMGetNthAircraftModel(0, file, path);
-    if (path == scannedPath_ && maxBeams == scannedMax_) return beams_;
+    if (!force && path == scannedPath_ && maxBeams == scannedMax_) return beams_;
     scannedPath_ = path;
     scannedMax_ = maxBeams;
     beams_.clear();
@@ -279,7 +346,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
         if (v != 0) cg.z = v * 0.3048;
     }
 
-    std::vector<Found> found;
+    std::vector<Found> found, generic;
     int lines = 0, objs = 0;
     const fs::path dir = acf.parent_path();
     for (const auto& o : objFile) {
@@ -290,12 +357,24 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
         if (!fs::exists(p, ec)) continue;
         ++objs;
         xppLog("  reading %s", o.second.c_str());
-        readObj(p, objOff[o.first], cg, found, lines);
+        readObj(p, objOff[o.first], cg, found, generic, lines);
     }
 
     // Merge lights that are one beam for the rain: duplicates (LODs, glow and
     // spill parts of one lamp) and neighbours pointing the same way.
     for (Found& f : found) f.dir = {f.dir.x / lenv(f.dir), f.dir.y / lenv(f.dir), f.dir.z / lenv(f.dir)};
+    int genericAhead = 0;
+    for (Found& f : generic) {
+        f.dir = {f.dir.x / lenv(f.dir), f.dir.y / lenv(f.dir), f.dir.z / lenv(f.dir)};
+        if (-f.dir.z < std::cos(kMaxAimDeg * kPi / 180)) continue;
+        ++genericAhead;
+        xppLog("  generic light %s at %.1f m right, %.1f m up, %.1f m ahead of the CG, aimed %.1f deg down and %.1f deg "
+               "right, %s; parameters: %s",
+               f.name.c_str(), f.pos.x, f.pos.y, -f.pos.z, -std::asin(std::max(-1.0, std::min(1.0, f.dir.y))) * 180 / kPi,
+               std::atan2(f.dir.x, -f.dir.z) * 180 / kPi, f.ratio.name.c_str(), f.raw.c_str());
+    }
+    xppLog("  %d generic light(s) with a direction, %d aimed ahead (listed above; not used for rain yet)",
+           static_cast<int>(generic.size()), genericAhead);
     for (const Found& f : found)
         xppLog("  light %s at %.1f m right, %.1f m ahead of the CG, aimed %.1f deg down and %.1f deg right, "
                "width %.4f, brightness from %s; parameters: %s",
