@@ -1025,9 +1025,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             const double lampAhead = dot(sub(lamp, f.acfPos), fwd);
             shift = std::max(0.0, fu.front - lampAhead) / std::max(dot(dir, fwd), 0.5);
         } else {
-            // As bright as the lamp: candela from the OBJ (airliner landing
-            // lights ~765000), else a guess by kind.
-            const float k = D.cd > 0 ? static_cast<float>(clampd(std::sqrt(D.cd / 765000.0), 0.15, 1.0))
+            // Brighter lamps light the rain more: candela from the OBJ (airliner
+            // landing lights ~765000), else a guess by kind. Fourth root and
+            // at least half: the square root left the 777's taxi (85000 cd,
+            // 0.33) and turnoff lights (12000 cd, 0.15) all but invisible.
+            const float k = D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.5, 1.0))
                                      : (D.taxi ? 0.6f : 1.0f);
             strength = (lightIsOn(sg.beam, AircraftLights::ratio(D)) ? 1.0f : 0.0f) * k;
         }
