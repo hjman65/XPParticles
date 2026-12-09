@@ -1196,14 +1196,31 @@ void ParticleRain::update(const FrameState& f, const Params& p)
                                             scale(bf.Z, jitter(0.4 * segHalf(sg, p, 2))))));
         if (beamInside && v[kNear] > 0) {
             // No drop starts where its path (along the box's z) would cross
-            // the fuselage: a hole |x| < w, y0 < y < y1 around its outline,
-            // with half a metre to spare; the rest of the box keeps the
-            // same density.
-            const double bx = segHalf(sg, p, 0), by = segHalf(sg, p, 1);
-            const Outline o = outline(f, fu, bf, at);
+            // the fuselage: a hole |x| < w, y0 < y < y1 around its outline;
+            // the rest of the box keeps the same density. To spare: half a
+            // metre plus what a drop can stray sideways on its way to the
+            // fuselage (each leaves up to ~9 deg off the box's z; with only
+            // half a metre a few still fell into the cockpit, v0.7.4).
+            const double bx = segHalf(sg, p, 0), by = segHalf(sg, p, 1), bz = segHalf(sg, p, 2);
+            const Outline o0 = outline(f, fu, bf, at);
+            double zmin = 1e9;
+            for (int c = 0; c < 8; ++c) {
+                const Vec3 corner = add(f.acfPos, add(scale(f.acfRight, (c & 1) ? fu.hw : -fu.hw),
+                                                      add(scale(f.acfUp, (c & 2) ? fu.hh : -fu.hh),
+                                                          scale(f.acfBack, (c & 4) ? fu.back : -fu.front))));
+                zmin = std::min(zmin, dot(sub(corner, at), bf.Z));
+            }
+            // Drops move along -z: from the box's far side down to the fuselage.
+            const double fallTo = std::max(0.0, bz - zmin);
+            const double m = std::min(0.5 + 0.2 * fallTo, 8.0);
+            Outline o = o0;
+            o.xmin -= m;
+            o.xmax += m;
+            o.ymin -= m;
+            o.ymax += m;
             if (o.xmax > -bx && o.xmin < bx && o.ymax > -by && o.ymin < by) {
-                const double w = clampd(std::max(std::fabs(o.xmin), std::fabs(o.xmax)) + 0.5, 0, bx);
-                const double y0 = clampd(o.ymin - 0.5, -by, by), y1 = clampd(o.ymax + 0.5, y0, by);
+                const double w = clampd(std::max(std::fabs(o.xmin), std::fabs(o.xmax)), 0, bx);
+                const double y0 = clampd(o.ymin, -by, by), y1 = clampd(o.ymax, y0, by);
                 const double rho = 2.0 * v[kNear] / (4.0 * bx * by); // per unit of the box's x-y area
                 v[kNear] = static_cast<float>(rho * (bx - w) * 2 * by);
                 v[kNear + 1] = static_cast<float>(rho * 2 * w * (y0 + by));
