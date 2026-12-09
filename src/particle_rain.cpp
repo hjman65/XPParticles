@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <random>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -892,12 +893,22 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
 
     const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
     const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
+    // X-Plane starts each frame's drops at the same spots in the box, so drops
+    // fell one after another down the same lines. A random shift every frame
+    // scatters them; the hole moves with the camera's spot and widens by the
+    // sideways shift, so nothing passes through the camera.
+    const double jx = jitter(std::min(1.5, 0.15 * nearB)), jy = jitter(0.25 * nearB), jz = jitter(0.25 * nearB);
+    origin = add(origin, add(scale(b.X, jx), add(scale(b.Y, jy), scale(b.Z, jz))));
+    w += std::fabs(jx);
+    y0 -= jy;
+    y1 -= jy;
+    const double camY = -sy - jy; // the camera, relative to the shifted origin
     setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1);
     // The far layer is sparse, so it may overlap the near box; it only keeps a
     // little further from the camera, where its wider streaks would look bold.
     const double c2 = std::min(nearB, 2 * c);
-    setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2), std::min(y0, -sy - c2),
-             std::max(y1, -sy + c2));
+    setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2 + std::fabs(jx)),
+             std::min(y0, camY - c2), std::max(y1, camY + c2));
     setAim(v, b, u);
     place(main_, origin, b.psi, b.theta, b.phi);
 }
@@ -947,6 +958,12 @@ double ParticleRain::glow(double d, const Params& p)
     const double rise = std::max(p.beam_rise_m, 0.1f), fall = std::max(p.beam_falloff_m, 1.0f);
     const double up = (d / rise) * (d / rise);
     return (0.25 + 0.75 * up / (1.0 + up)) / (1.0 + (d / fall) * (d / fall));
+}
+
+double ParticleRain::jitter(double a)
+{
+    static std::mt19937 rng(20261208u);
+    return std::uniform_real_distribution<double>(-a, a)(rng);
 }
 
 void ParticleRain::update(const FrameState& f, const Params& p)
@@ -1053,7 +1070,12 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // scaled so the brightest point is full strength (beam_alpha).
         v[kAlpha] = static_cast<float>(strength * glow(sg.d, p) / glowPeak);
         setAim(v, bf, u);
-        place(beams_[i], centre, bf.psi, bf.theta, bf.phi);
+        // A random shift every frame, as for the main rain (no lines of drops),
+        // which also softens the edges between boxes.
+        const Vec3 at = add(centre, add(scale(bf.X, jitter(0.4 * segHalf(sg, p, 0))),
+                                        add(scale(bf.Y, jitter(0.4 * segHalf(sg, p, 1))),
+                                            scale(bf.Z, jitter(0.4 * segHalf(sg, p, 1))))));
+        place(beams_[i], at, bf.psi, bf.theta, bf.phi);
     }
 
     const int state = precip > 0 ? 1 : 0;
