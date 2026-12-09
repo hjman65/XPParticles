@@ -950,14 +950,15 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
     return on == 1;
 }
 
-// How bright beam rain is d metres from the lamp, before scaling: a quarter
-// at the lamp, rising (half way at beam_rise_m), then fading with
-// beam_falloff_m.
+// How bright beam rain is d metres from the lamp, before scaling:
+// beam_near_brightness at the lamp, rising (half way at beam_rise_m), then
+// fading with beam_falloff_m.
 double ParticleRain::glow(double d, const Params& p)
 {
     const double rise = std::max(p.beam_rise_m, 0.1f), fall = std::max(p.beam_falloff_m, 1.0f);
     const double up = (d / rise) * (d / rise);
-    return (0.25 + 0.75 * up / (1.0 + up)) / (1.0 + (d / fall) * (d / fall));
+    const double nearShare = clampd(p.beam_near_brightness, 0, 1);
+    return (nearShare + (1.0 - nearShare) * up / (1.0 + up)) / (1.0 + (d / fall) * (d / fall));
 }
 
 double ParticleRain::jitter(double a)
