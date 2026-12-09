@@ -939,6 +939,16 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
     return on == 1;
 }
 
+// How bright beam rain is d metres from the lamp, before scaling: a quarter
+// at the lamp, rising (half way at beam_rise_m), then fading with
+// beam_falloff_m.
+double ParticleRain::glow(double d, const Params& p)
+{
+    const double rise = std::max(p.beam_rise_m, 0.1f), fall = std::max(p.beam_falloff_m, 1.0f);
+    const double up = (d / rise) * (d / rise);
+    return (0.25 + 0.75 * up / (1.0 + up)) / (1.0 + (d / fall) * (d / fall));
+}
+
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
     ++frame_;
@@ -975,7 +985,8 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     // the light is on, fading with distance; hardly visible in daylight.
     // Each box lies along its beam (the object's -z), so the drops fill the
     // cone the lamp lights; they live briefly, so they don't fall far out of it.
-    const double falloff = std::max(p.beam_falloff_m, 1.0f);
+    double glowPeak = 1e-6;
+    for (double d = 0; d <= std::max(p.beam_length_m, 1.0f); d += 1.0) glowPeak = std::max(glowPeak, glow(d, p));
     const float beamLife = std::max(p.beam_life_s, 0.1f);
     const Fuselage fu = fuselageOf(f, p);
     const Vec3 fwd = scale(f.acfBack, -1);
@@ -1034,11 +1045,9 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // Same fall as the main rain looks slower in the beams (longer streaks,
         // further away), so beam_speed_scale can speed it up.
         v[kSpeed] = speed * std::max(p.beam_speed_scale, 0.1f);
-        // Dim right at the lamp (few drops cross the narrow beam there and
-        // the light is in your eyes), brightest some way out, fading far away.
-        const double rise = std::max(p.beam_rise_m, 0.1f);
-        const double up = (sg.d / rise) * (sg.d / rise);
-        v[kAlpha] = static_cast<float>(strength * up / (1.0 + up) / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
+        // Dimmer right at the lamp, brightest some way out, fading far away;
+        // scaled so the brightest point is full strength (beam_alpha).
+        v[kAlpha] = static_cast<float>(strength * glow(sg.d, p) / glowPeak);
         setAim(v, bf, u);
         place(beams_[i], centre, bf.psi, bf.theta, bf.phi);
     }

@@ -47,7 +47,7 @@
     X(beam_life_s, 0.4f, "How long each drop in a light beam glows (s); short keeps it inside the beam") \
     X(beam_start_m, 3.0f, "Beam rain starts this far from each light (m); for the light_* settings, from the nose") \
     X(beam_length_m, 200.0f, "How far along each beam rain is lit (m)")                                \
-    X(beam_rise_m, 25.0f, "Beam rain is dim near the lamp and reaches half brightness this far out (m)") \
+    X(beam_rise_m, 25.0f, "Beam rain is dimmer at the lamp and brightens outward, half way up at this distance (m)") \
     X(beam_falloff_m, 80.0f, "Beam rain is half as bright this far along the beam (m)")       \
     X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \

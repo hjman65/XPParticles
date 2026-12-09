@@ -62,6 +62,7 @@ private:
     };
 
     static void show(System& s, bool on);
+    static double glow(double d, const Params& p);
     static double segHalf(const Segment& sg, const Params& p, int axis);
     static double segVolume(const Segment& sg, const Params& p);
     bool load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
