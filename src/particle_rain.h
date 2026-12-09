@@ -62,6 +62,7 @@ private:
         int index = 0;    // which box along its beam (0 = nearest the lamp)
         double vz = 0;    // vertical half size (r, or less where the aircraft blocks the light going up)
         double lift = 0;  // box centre this far above the beam's axis (m; negative = below)
+        bool capped = false; // thinned by the per-box cap (not just by beam_taxi_brightness)
     };
 
     static void show(System& s, bool on);
@@ -79,7 +80,7 @@ private:
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
     void updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale);
 
-    static const int kMaxSegments = 40;
+    static const int kMaxSegments = 64; // 40 until v0.6.8: with 8 lamps the beams ended ~78 m out
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;

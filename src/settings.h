@@ -50,6 +50,7 @@
     X(beam_length_m, 200.0f, "How far along each beam rain is lit (m)")                                \
     X(beam_near_brightness, 0.05f, "Beam rain brightness right at the lamp, as a share of its brightest (0..1)") \
     X(beam_taxi_brightness, 0.35f, "Taxi and runway turnoff lights' beam rain: share of the landing lights' drops (0..1)") \
+    X(beam_taxi_length_m, 100.0f, "How far along the taxi and runway turnoff lights' beams the rain reaches (m)") \
     X(beam_taxi_rise_m, 45.0f, "Like beam_rise_m, for the taxi and runway turnoff lights (m)") \
     X(beam_rise_m, 35.0f, "Beam rain is dimmer at the lamp and brightens outward, half way up at this distance (m)") \
     X(beam_falloff_m, 80.0f, "Beam rain is half as bright this far along the beam (m)")       \
