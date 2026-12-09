@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 namespace {
 
 const double kPi = 3.14159265358979323846;
+const double kMaxAimDeg = 50; // landing, taxi and turnoff lights aim at most this far off the nose
 
 std::string lower(std::string s)
 {
@@ -103,6 +104,8 @@ struct Found {
     bool taxi;
     AcfBeam::Ratio ratio;
     double rawWidth;
+    std::string name;  // light name, or LIGHT_SPILL_CUSTOM's dataref
+    bool spill = false; // lights the scene (not only a glow seen from outside)
 };
 
 AcfBeam::Ratio ratioRef(const std::string& spec, bool taxi, int index)
@@ -158,6 +161,8 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             const int index = (ii >= 0 && ii < static_cast<int>(vals.size())) ? std::atoi(vals[ii].c_str()) : 0;
             f.pos = {x + offset.x - cg.x, y + offset.y - cg.y, z + offset.z - cg.z};
             f.taxi = taxi;
+            f.name = name;
+            f.spill = lower(name).find("_sp") != std::string::npos;
             f.half = halfAngle(f.rawWidth, taxi);
             f.ratio = ratioRef("", taxi, index);
             if (lenv(f.dir) > 1e-6) out.push_back(f);
@@ -175,6 +180,8 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             f.dir = {dx, dy, dz};
             f.rawWidth = semi;
             f.taxi = taxi;
+            f.name = "LIGHT_SPILL_CUSTOM " + ref;
+            f.spill = true;
             f.half = halfAngle(semi, taxi);
             f.ratio = ratioRef(ref, taxi, 0);
             if (lenv(f.dir) > 1e-6) out.push_back(f);
@@ -272,6 +279,25 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
     // Merge lights that are one beam for the rain: duplicates (LODs, glow and
     // spill parts of one lamp) and neighbours pointing the same way.
     for (Found& f : found) f.dir = {f.dir.x / lenv(f.dir), f.dir.y / lenv(f.dir), f.dir.z / lenv(f.dir)};
+    for (const Found& f : found)
+        xppLog("  light %s at %.1f m right, %.1f m ahead of the CG, aimed %.1f deg down and %.1f deg right, "
+               "width %.4f",
+               f.name.c_str(), f.pos.x, -f.pos.z, -std::asin(std::max(-1.0, std::min(1.0, f.dir.y))) * 180 / kPi,
+               std::atan2(f.dir.x, -f.dir.z) * 180 / kPi, f.rawWidth);
+    // Only lights that light the scene, if there are any (the others are
+    // glows seen from outside), and only ones aimed roughly ahead: landing
+    // and taxi lights. Lights aimed sideways were glows on the 777.
+    bool anySpill = false;
+    for (const Found& f : found) anySpill |= f.spill;
+    const size_t before = found.size();
+    found.erase(std::remove_if(found.begin(), found.end(),
+                               [&](const Found& f) {
+                                   return (anySpill && !f.spill) || -f.dir.z < std::cos(kMaxAimDeg * kPi / 180);
+                               }),
+                found.end());
+    if (found.size() != before)
+        xppLog("  %d light(s) left out: %s aimed more than %.0f deg off the nose", static_cast<int>(before - found.size()),
+               anySpill ? "glows only, or" : "", kMaxAimDeg);
     for (const Found& f : found) {
         AcfBeam* into = nullptr;
         for (AcfBeam& b : beams_)
