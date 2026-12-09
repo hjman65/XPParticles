@@ -60,7 +60,6 @@ private:
         double d = 0, h = 0, r = 0;
         double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
         int index = 0;    // which box along its beam (0 = nearest the lamp)
-        double boost = 1; // brighter drops where a wide beam's box was thinned more than the narrowest beam's
         double vz = 0;    // vertical half size (r, or less where the aircraft blocks the light going up)
         double lift = 0;  // box centre this far above the beam's axis (m; negative = below)
     };
