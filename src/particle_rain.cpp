@@ -418,13 +418,26 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
     return s + kPssFooter;
 }
 
+// A beam box's half-size along the beam (axis 0) or across it (axis 1):
+// long and narrow, or with beam_shape = 0 a cube.
+double ParticleRain::segHalf(const Segment& sg, const Params& p, int axis)
+{
+    if (p.beam_shape == 0) return std::max(sg.h, sg.r);
+    return axis == 0 ? sg.h : sg.r;
+}
+
+double ParticleRain::segVolume(const Segment& sg, const Params& p)
+{
+    return 8.0 * segHalf(sg, p, 0) * segHalf(sg, p, 1) * segHalf(sg, p, 1);
+}
+
 std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, const Segment& seg,
                                      std::string& objLines)
 {
     const bool additive = p.particle_additive != 0;
     const std::string mode = billboardMode();
     const double life = std::max(p.beam_life_s, 0.1f);
-    const double vol = 8.0 * seg.r * seg.r * seg.h;
+    const double vol = segVolume(seg, p);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
@@ -435,7 +448,7 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
     const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
                                            n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
-    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, seg.r, seg.r, seg.h, life, refs, objLines) +
+    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 1), life, refs, objLines) +
            kPssFooter;
 }
 
@@ -582,13 +595,15 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 const double d = a + h;
                 // A square as large as the round cone's cross-section in the middle.
                 const double r = clampd(0.886 * t * d, 0.3, kBeamMaxHalf);
-                const double full = mainDensity_ * 8 * r * r * h * std::max(p.beam_density, 0.0f);
-                segments_.push_back({static_cast<int>(b), d, h, r, full > kBeamCap ? kBeamCap / full : 1.0});
+                Segment sg = {static_cast<int>(b), d, h, r, 1.0};
+                const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
+                if (full > kBeamCap) sg.thin = kBeamCap / full;
+                segments_.push_back(sg);
             }
         }
         double total = 0;
         for (const Segment& sg : segments_)
-            total += mainDensity_ * 8 * sg.r * sg.r * sg.h * std::max(p.beam_density, 0.0f) * sg.thin;
+            total += mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         if (total > kBeamTotal)
             for (Segment& sg : segments_) sg.thin *= kBeamTotal / total;
         xppLog("Beam rain: %d beam(s) in %d boxes, up to %.0f drops", static_cast<int>(beamDefs_.size()),
@@ -717,7 +732,8 @@ struct BoxFrame {
     Vec3 X, Y, Z;
 };
 
-BoxFrame boxFrame(const FrameState& f, const Vec3& u, bool alongX)
+// along: what to line up with x or y (default: the fuselage).
+BoxFrame boxFrame(const FrameState& f, const Vec3& u, bool alongX, const Vec3* along = nullptr)
 {
     Vec3 r = sub(u, f.cameraVel);
     if (len(r) < 0.1) r = {0, -1, 0};
@@ -727,7 +743,8 @@ BoxFrame boxFrame(const FrameState& f, const Vec3& u, bool alongX)
     b.psi = std::hypot(F.x, F.z) > 1e-3 ? std::atan2(F.x, -F.z) * kRadToDeg : std::atan2(fwd.x, -fwd.z) * kRadToDeg;
     b.theta = std::asin(clampd(F.y, -1, 1)) * kRadToDeg;
     const Vec3 R0 = rotate(b.psi, b.theta, 0, {1, 0, 0}), U0 = rotate(b.psi, b.theta, 0, {0, 1, 0});
-    Vec3 a = sub(fwd, scale(F, dot(fwd, F)));
+    const Vec3 al = along ? *along : fwd;
+    Vec3 a = sub(al, scale(F, dot(al, F)));
     if (len(a) < 0.2) a = sub(Vec3{0, 1, 0}, scale(F, F.y));
     // Rolled by phi, y = sin(phi) R0 + cos(phi) U0 and x = cos(phi) R0 - sin(phi) U0.
     b.phi = len(a) < 1e-3 ? 0.0
@@ -904,16 +921,12 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         strength *= 1.0f - 0.85f * f.daylight;
         const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
 
-        BoxFrame bf;
-        bf.psi = std::atan2(dir.x, -dir.z) * kRadToDeg;
-        bf.theta = std::asin(clampd(dir.y, -1, 1)) * kRadToDeg;
-        bf.phi = 0;
-        bf.X = rotate(bf.psi, bf.theta, 0, {1, 0, 0});
-        bf.Y = rotate(bf.psi, bf.theta, 0, {0, 1, 0});
-        bf.Z = rotate(bf.psi, bf.theta, 0, {0, 0, 1});
+        // Like every rain box, its z runs the way the drops move (boxes along
+        // the light crashed X-Plane, v0.5.0-0.5.2); rolled so x runs along the beam.
+        const BoxFrame bf = boxFrame(f, u, true, &dir);
 
         float* v = beams_[i].values.data();
-        const double count = mainDensity_ * 8 * sg.r * sg.r * sg.h * std::max(p.beam_density, 0.0f) * sg.thin;
+        const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
         v[kNear] = strength > 0.01f ? static_cast<float>(0.5 * precip * count / beamLife) : 0.0f;
         v[kNear + 1] = v[kNear + 2] = 0;

@@ -41,6 +41,7 @@
     X(beam_alpha, 0.05f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \
     X(beam_from_aircraft, 1.0f, "1 = beam rain follows the aircraft's own landing/taxi lights (from its files); 0 = the light_* settings") \
+    X(beam_shape, 1.0f, "1 = beam rain boxes long and narrow along each beam; 0 = cubes") \
     X(beam_life_s, 0.4f, "How long each drop in a light beam glows (s); short keeps it inside the beam") \
     X(beam_start_m, 3.0f, "Beam rain starts this far from each light (m); for the light_* settings, from the nose") \
     X(beam_length_m, 80.0f, "How far along each beam rain is lit (m)")                                \
