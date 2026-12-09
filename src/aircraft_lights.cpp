@@ -107,7 +107,39 @@ struct Found {
     std::string name;  // light name, or LIGHT_SPILL_CUSTOM's dataref
     std::string raw;   // the OBJ line's parameters, for the log
     bool spill = false; // lights the scene (not only a glow seen from outside)
+    std::vector<AcfBeam::Cond> conds;
+    std::string condText;
 };
+
+double readRef(XPLMDataRef ref, int index)
+{
+    if (!ref) return 0;
+    const XPLMDataTypeID t = XPLMGetDataRefTypes(ref);
+    if (index >= 0 && (t & xplmType_FloatArray)) {
+        float v = 0;
+        XPLMGetDatavf(ref, &v, index, 1);
+        return v;
+    }
+    if (index >= 0 && (t & xplmType_IntArray)) {
+        int v = 0;
+        XPLMGetDatavi(ref, &v, index, 1);
+        return v;
+    }
+    if (t & xplmType_Double) return XPLMGetDatad(ref);
+    if (t & xplmType_Float) return XPLMGetDataf(ref);
+    if (t & xplmType_Int) return XPLMGetDatai(ref);
+    if (t & xplmType_FloatArray) {
+        float v = 0;
+        XPLMGetDatavf(ref, &v, 0, 1);
+        return v;
+    }
+    if (t & xplmType_IntArray) {
+        int v = 0;
+        XPLMGetDatavi(ref, &v, 0, 1);
+        return v;
+    }
+    return 0;
+}
 
 AcfBeam::Ratio ratioRef(const std::string& spec, bool taxi, int index)
 {
@@ -141,10 +173,49 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
     if (!in) return;
     const auto& defs = lightDefs();
     std::string line;
+    // ANIM_show / ANIM_hide in the open ANIM_begin blocks.
+    std::vector<std::vector<std::pair<AcfBeam::Cond, std::string>>> anims;
+    auto conditions = [&](Found& f) {
+        for (const auto& level : anims)
+            for (const auto& c : level) {
+                f.conds.push_back(c.first);
+                f.condText += (f.condText.empty() ? "" : "; ") + c.second;
+            }
+    };
     while (std::getline(in, line)) {
         std::istringstream ls(line);
         std::string key;
         if (!(ls >> key)) continue;
+        if (key == "ANIM_begin") {
+            anims.emplace_back();
+            continue;
+        }
+        if (key == "ANIM_end") {
+            if (!anims.empty()) anims.pop_back();
+            continue;
+        }
+        if (key == "ANIM_show" || key == "ANIM_hide") {
+            double v1, v2;
+            std::string ref;
+            if (!(ls >> v1 >> v2 >> ref) || anims.empty()) continue;
+            AcfBeam::Cond c;
+            c.lo = std::min(v1, v2);
+            c.hi = std::max(v1, v2);
+            c.show = key == "ANIM_show";
+            std::string name = ref;
+            const size_t br = ref.find('[');
+            if (br != std::string::npos) {
+                name = ref.substr(0, br);
+                c.index = std::atoi(ref.c_str() + br + 1);
+            }
+            c.ref = XPLMFindDataRef(name.c_str());
+            std::ostringstream t;
+            t << (c.show ? "show" : "hide") << " if " << ref << " in " << c.lo << ".." << c.hi
+              << (c.ref ? "" : " (dataref not found: ignored)");
+            if (c.ref) anims.back().push_back({c, t.str()});
+            else anims.back().push_back({AcfBeam::Cond{}, t.str()});
+            continue;
+        }
         if (key == "LIGHT_PARAM") {
             std::string name;
             double x, y, z;
@@ -179,6 +250,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             f.spill = lower(name).find("_sp") != std::string::npos;
             f.half = halfAngle(f.rawWidth, taxi);
             f.ratio = ratioRef("", taxi, index);
+            conditions(f);
             if (isGeneric) {
                 f.ratio.name = "generic_lights_brightness_ratio[" + std::to_string(index) + "]";
                 if (lenv(f.dir) > 1e-6) generic.push_back(f);
@@ -204,6 +276,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             f.spill = true;
             f.half = halfAngle(semi, taxi);
             f.ratio = ratioRef(ref, taxi, 0);
+            conditions(f);
             if (lenv(f.dir) > 1e-6) out.push_back(f);
         }
     }
@@ -272,11 +345,21 @@ std::string AcfBeam::sources() const
 {
     std::string s;
     for (const Ratio& r : ratios) s += (s.empty() ? "" : ", ") + r.name;
-    return s.empty() ? "?" : s;
+    if (s.empty()) s = "?";
+    if (!condText.empty()) s += "; " + condText;
+    return s;
 }
 
 float AircraftLights::ratio(const AcfBeam& b)
 {
+    // Hidden by the OBJ: X-Plane applies show/hide in order, starting shown.
+    bool shown = true;
+    for (const AcfBeam::Cond& c : b.conds) {
+        if (!c.ref) continue;
+        const double v = readRef(c.ref, c.index);
+        if (v >= c.lo && v <= c.hi) shown = c.show;
+    }
+    if (!shown) return 0;
     float best = 0;
     for (const AcfBeam::Ratio& r : b.ratios) {
         if (!r.ref) continue;
@@ -377,9 +460,10 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
            static_cast<int>(generic.size()), genericAhead);
     for (const Found& f : found)
         xppLog("  light %s at %.1f m right, %.1f m ahead of the CG, aimed %.1f deg down and %.1f deg right, "
-               "width %.4f, brightness from %s; parameters: %s",
+               "width %.4f, brightness from %s; parameters: %s; %s",
                f.name.c_str(), f.pos.x, -f.pos.z, -std::asin(std::max(-1.0, std::min(1.0, f.dir.y))) * 180 / kPi,
-               std::atan2(f.dir.x, -f.dir.z) * 180 / kPi, f.rawWidth, f.ratio.name.c_str(), f.raw.c_str());
+               std::atan2(f.dir.x, -f.dir.z) * 180 / kPi, f.rawWidth, f.ratio.name.c_str(), f.raw.c_str(),
+               f.condText.empty() ? "always shown" : f.condText.c_str());
     // Only lights that light the scene, if there are any (the others are
     // glows seen from outside), and only ones aimed roughly ahead: landing
     // and taxi lights. Lights aimed sideways were glows on the 777.
@@ -398,7 +482,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
         AcfBeam* into = nullptr;
         for (AcfBeam& b : beams_)
             // Only lights on the same switch: each beam turns on with its own light.
-            if (b.taxi == f.taxi && b.ratios.size() == 1 && b.ratios[0].same(f.ratio) &&
+            if (b.taxi == f.taxi && b.ratios.size() == 1 && b.ratios[0].same(f.ratio) && b.condText == f.condText &&
                 dotv(b.dir, f.dir) > std::cos(8 * kPi / 180) && lenv(subv(b.pos, f.pos)) < 4)
                 into = &b;
         if (!into) {
@@ -408,6 +492,8 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
             b.halfDeg = f.half;
             b.taxi = f.taxi;
             b.ratios.push_back(f.ratio);
+            b.conds = f.conds;
+            b.condText = f.condText;
             beams_.push_back(b);
             continue;
         }

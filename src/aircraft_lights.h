@@ -27,6 +27,16 @@ struct AcfBeam {
         bool same(const Ratio& o) const { return ref == o.ref && index == o.index; }
     };
     std::vector<Ratio> ratios;
+    // The OBJ's ANIM_show / ANIM_hide around the lamp, in order: add-ons
+    // switch each lamp with their own datarefs this way.
+    struct Cond {
+        XPLMDataRef ref = nullptr;
+        int index = -1;
+        double lo = 0, hi = 0;
+        bool show = true;
+    };
+    std::vector<Cond> conds;
+    std::string condText; // for the log, and lamps merge only with the same
     int lights = 1; // how many of the aircraft's lights this beam stands for
     std::string sources() const; // the brightness datarefs, for the log
 };
@@ -38,7 +48,7 @@ public:
     const std::vector<AcfBeam>& scan(int maxBeams, bool force);
     // Logs light switches and brightnesses turning on or off (diagnostics).
     static void watch();
-    static float ratio(const AcfBeam& b);
+    static float ratio(const AcfBeam& b); // 0 while the OBJ hides the lamp
 
 private:
     std::string scannedPath_;
