@@ -502,6 +502,11 @@ float AircraftLights::ratio(const AcfBeam& b)
         if (v >= c.lo && v <= c.hi) shown = c.show;
     }
     if (!shown) return 0;
+    // A lamp the OBJ switches with its own datarefs is on whenever shown:
+    // add-ons don't always move X-Plane's landing/taxi ratios for every lamp
+    // (the 777's turnoff lights).
+    // Only when a condition is about a light (not e.g. the gear).
+    if (b.switched) return 1;
     float best = 0;
     for (const AcfBeam::Ratio& r : b.ratios) {
         if (!r.ref) continue;
@@ -661,6 +666,10 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
             b.conds = f.conds;
             b.condText = f.condText;
             b.cd = f.cd;
+            {
+                const std::string t = lower(f.condText);
+                b.switched = t.find("light") != std::string::npos && t.find("not found") == std::string::npos;
+            }
             beams_.push_back(b);
             continue;
         }

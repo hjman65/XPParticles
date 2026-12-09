@@ -1018,7 +1018,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
         // Like every rain box, its z runs the way the drops move (boxes along
         // the light crashed X-Plane, v0.5.0-0.5.2); rolled so x runs along the beam.
-        const BoxFrame bf = boxFrame(f, u, true, &dir);
+        // beam_upright = 1: the box stands straight up (z down) instead of
+        // leaning with the wind-blown drops, whose slant made each box a
+        // tilted slab and the beam's top a sawtooth; the drops still fall slanted.
+        const Vec3 down = add(f.cameraVel, Vec3{0, -1, 0});
+        const BoxFrame bf = boxFrame(f, p.beam_upright != 0 ? down : u, true, &dir);
 
         // On or off at once, like the lamp: no fading with the light's
         // brightness, and switching off removes the drops already falling.
