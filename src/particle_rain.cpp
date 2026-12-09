@@ -501,9 +501,9 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double count = densityAt(seg) * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
-    // Far down a beam a snowflake is less than a pixel: it sparkles on and
-    // off as it moves across pixels. Flakes there are drawn bigger, at least
-    // beam_snow_far_mrad across, as you'd see them blurred together.
+    // Optionally a minimum apparent size far down a beam (beam_snow_far_mrad;
+    // 0 = off: drawn bigger, far flakes looked huge, v0.8.4). Instead they
+    // keep their true size and fade with distance (beam_snow_fade_m).
     const double width = snow_ ? std::max(static_cast<double>(p.beam_snow_size_m),
                                           seg.d * std::max(p.beam_snow_far_mrad, 0.0f) * 0.001)
                                : p.particle_width_m;
@@ -1364,6 +1364,14 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         // scaled so the brightest point is full strength (beam_alpha).
         const double peak = D.taxi ? glowPeakTaxi : glowPeak;
         v[kAlpha] = static_cast<float>(strength * glow(sg.d, p, D.taxi) / peak * look);
+        // Snowflakes far down a beam: each is a few millimetres, so with
+        // distance it shrinks to less than a pixel and you stop seeing it.
+        // They keep their true size and fade: half as bright at
+        // beam_snow_fade_m, gone a few times further.
+        if (snow_) {
+            const double q = sg.d / std::max(p.beam_snow_fade_m, 1.0f);
+            v[kAlpha] = static_cast<float>(v[kAlpha] / (1 + q * q));
+        }
         setAim(v, bf, u);
         // A random shift every frame, as for the main rain (no lines of drops),
         // which also softens the edges between boxes.
