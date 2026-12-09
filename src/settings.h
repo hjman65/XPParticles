@@ -68,7 +68,7 @@
     X(far_box_m, 40.0f, "Size of the far particle volume around the camera (m)")                       \
     X(drop_size_mm, 2.0f, "Average raindrop diameter (mm)")                                            \
     X(snow_size_mm, 8.0f, "Average snowflake diameter (mm)")                                           \
-    X(rain_fall_mps, 7.0f, "Raindrop fall speed in heavy rain (m/s); light rain falls slower")         \
+    X(rain_fall_mps, 14.0f, "Raindrop fall speed in heavy rain (m/s), beam rain too; light rain falls slower")         \
     X(snow_fall_mps, 1.2f, "Snowflake fall speed (m/s)")                                               \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
