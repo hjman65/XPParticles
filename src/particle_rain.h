@@ -40,6 +40,8 @@ public:
 
     // Every frame from a flight loop (never from a draw callback).
     void update(const FrameState& f, const Params& p);
+    // The precipitation turned from rain to snow or back: call start() again.
+    bool restartWanted() const { return restartWanted_; }
 
     // One loaded particle system: its object, instance and the values its
     // emitters read (plugin datarefs, handed to the instance every frame).
@@ -107,6 +109,11 @@ private:
     std::string billboard_;
     bool billboardSearched_ = false;
     int lastState_ = -1;
+    Params effective(const Params& in) const;
+    bool snow_ = false;          // the loaded particles are snow (dots) rather than rain (streaks)
+    float lastSnowMix_ = -1;     // the weather's rain/snow mix last frame (-1 = not yet known)
+    int modeFrames_ = 0;         // frames the weather has disagreed with snow_
+    bool restartWanted_ = false;
     int loggedBand_ = -1; // last rain intensity written to the log
     double loggedWind_ = -1, loggedWindFrom_ = 0; // last wind written to the log
     std::string marker_; // crash-guard file, removed once the rain has run a while

@@ -125,6 +125,28 @@ bool writeStreakTexture(const std::string& path)
     return writePng(path, w, h, rgba);
 }
 
+// A round, soft dot for snowflakes (billboards, not streaks), fading to
+// exactly 0 at the edges.
+bool writeFlakeTexture(const std::string& path)
+{
+    const int n = 32;
+    std::vector<unsigned char> rgba(static_cast<size_t>(n * n * 4));
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const double u = (x + 0.5) / n - 0.5, v = (y + 0.5) / n - 0.5;
+            const double r = std::sqrt(u * u + v * v) / 0.5;
+            const double a = r >= 1 ? 0.0 : std::exp(-3.0 * r * r) * std::cos(1.5707963 * r);
+            unsigned char* p = &rgba[static_cast<size_t>((y * n + x) * 4)];
+            p[0] = p[1] = p[2] = 255;
+            p[3] = static_cast<unsigned char>(std::lround(std::min(1.0, a) * 255.0));
+        }
+    return writePng(path, n, n, rgba);
+}
+
+// How far (degrees) each particle's direction strays from its box's: 9 for
+// rain (gusts), snow_flutter_deg for snow. Set by start() before writing.
+double gSpreadDeg = 9;
+
 // ------------------------------------------------------------------ PSS
 
 // A keyframe table that is constant over particle life.
@@ -318,12 +340,14 @@ std::string emitter(const std::string& name, int type, double life, const std::s
     s << range("ROTATION_SPEED", 1, 1);
     // Slightly different angles, so streaks aren't all parallel. Aimed:
     // heading + 180 and pitch + 90 (degrees, in the object) from datarefs.
-    // Gusts tilt each drop a little differently: up to 9 degrees.
+    // Gusts tilt each drop a little differently: up to gSpreadDeg (9 for
+    // rain; more for fluttering snow).
+    const double sp = gSpreadDeg;
     if (aimed)
-        s << keyed("INITIAL_HEADING", 6, 0, -189, -171, 360, 171, 189)
-          << keyed("INITIAL_PITCH", 7, 0, -99, -81, 180, 81, 99);
+        s << keyed("INITIAL_HEADING", 6, 0, -180 - sp, -180 + sp, 360, 180 - sp, 180 + sp)
+          << keyed("INITIAL_PITCH", 7, 0, -90 - sp, -90 + sp, 180, 90 - sp, 90 + sp);
     else
-        s << range("INITIAL_HEADING", -9, 9) << range("INITIAL_PITCH", -9, 9);
+        s << range("INITIAL_HEADING", -sp, sp) << range("INITIAL_PITCH", -sp, sp);
     s << "DX\n" << dx << "DY\n" << dy << "DZ\n" << dz;
     s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
     s << range("INITIAL_SIZE", 0.4, 1.6);
@@ -396,7 +420,8 @@ double clampd(double v, double lo, double hi) { return std::min(std::max(v, lo),
 
 std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, std::string& objLines)
 {
-    const std::string mode = billboardMode();
+    // Snow: round dots facing you, not streaks along the motion.
+    const std::string mode = snow_ ? std::string("BILLBOARD") : billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
@@ -440,13 +465,14 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
                                      std::string& objLines)
 {
     const bool additive = p.particle_additive != 0;
-    const std::string mode = billboardMode();
+    const std::string mode = snow_ ? std::string("BILLBOARD") : billboardMode();
     const double life = std::max(p.beam_life_s, 0.1f);
     const double vol = segVolume(seg, p);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
-    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
+    const double width = snow_ ? p.beam_snow_size_m : p.particle_width_m;
+    const Layer L = {"beam", maxFor(count), width, snow_ ? width : p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
@@ -517,9 +543,44 @@ void ParticleRain::unload(System& s)
     for (float& v : s.values) v = 0;
 }
 
-void ParticleRain::start(const std::string& pluginDir, const Params& p, bool retry)
+// The settings for the current kind of precipitation: in snow, the rain's
+// settings are replaced by the snow_* ones, so the rest of the code needs
+// no special cases. Snow is fully separate from rain in the ini.
+Params ParticleRain::effective(const Params& in) const
+{
+    Params p = in;
+    if (!snow_) return p;
+    p.particle_count = in.snow_count;
+    p.particle_far_count = in.snow_far_count;
+    p.particle_width_m = in.snow_width_m;
+    p.particle_length = in.snow_width_m; // billboards: as tall as wide
+    p.particle_alpha = in.snow_alpha;
+    p.particle_far_width_m = in.snow_far_width_m;
+    p.particle_far_length = in.snow_far_width_m;
+    p.particle_far_alpha = in.snow_far_alpha;
+    p.particle_life_s = in.snow_life_s;
+    p.particle_lit = in.snow_lit;
+    p.particle_tint = 1.0f; // white
+    p.particle_additive = in.snow_additive;
+    p.particle_emissive = in.snow_emissive;
+    p.particle_night_visibility = in.snow_night_visibility;
+    p.beam_alpha = in.beam_snow_alpha;
+    p.beam_life_s = in.beam_snow_life_s;
+    p.beam_speed_scale = 1.0f; // flakes fall as slowly in the lights as outside
+    return p;
+}
+
+void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool retry)
 {
     stop();
+    // Rain or snow, from what the weather was last frame (at the very first
+    // start, force_snow, or rain; update() asks for a restart if it changes).
+    snow_ = lastSnowMix_ >= 0 ? lastSnowMix_ > 0.5f : pIn.force_snow > 0.5f;
+    restartWanted_ = false;
+    modeFrames_ = 0;
+    gSpreadDeg = snow_ ? clampd(pIn.snow_flutter_deg, 0, 80) : 9.0;
+    const Params p = effective(pIn);
+    xppLog("Precipitation particles: %s", snow_ ? "snow (dots, snow_* settings)" : "rain (streaks)");
     if (p.particle_rain == 0) {
         xppLog("Particle rain is off (particle_rain = 0)");
         return;
@@ -548,7 +609,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     const std::string gen =
         "rain_" + std::to_string(static_cast<unsigned long>(std::time(nullptr)) % 100000) + "_" + std::to_string(++counter);
     const std::string tex = gen + ".png";
-    if (!writeStreakTexture(dir + tex)) {
+    if (!(snow_ ? writeFlakeTexture(dir + tex) : writeStreakTexture(dir + tex))) {
         xppLog("Could not write the particle texture to %s", dir.c_str());
         return;
     }
@@ -1016,8 +1077,24 @@ double ParticleRain::jitter(double a)
     return std::uniform_real_distribution<double>(-a, a)(rng);
 }
 
-void ParticleRain::update(const FrameState& f, const Params& p)
+void ParticleRain::update(const FrameState& f, const Params& pIn)
 {
+    // Rain or snow: when the weather has turned the other way for 2 seconds
+    // (with some hysteresis), ask for a restart with the other particles.
+    {
+        const bool wantSnow = snow_ ? f.snowMix > 0.4f : f.snowMix > 0.6f;
+        if (wantSnow != snow_) {
+            if (++modeFrames_ > 120 && !restartWanted_) {
+                restartWanted_ = true;
+                xppLog("Precipitation turned to %s (outside %.1f C): restarting the particles", wantSnow ? "snow" : "rain",
+                       f.dbgTempC);
+            }
+        } else {
+            modeFrames_ = 0;
+        }
+        lastSnowMix_ = f.snowMix;
+    }
+    const Params p = effective(pIn);
     ++frame_;
     {
         const double now = XPLMGetElapsedTime();
@@ -1034,7 +1111,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     // snow keeps full opacity).
     const float amount = precip > 0 ? std::pow(precip, clampd(p.rain_density_curve, 0.2, 2)) : 0.0f;
     const float lightA = static_cast<float>(clampd(p.rain_light_opacity, 0, 1));
-    const float look = precip > 0 ? (lightA + (1 - lightA) * std::sqrt(precip)) * (1 - f.snowMix) + f.snowMix : 0.0f;
+    const float look = precip <= 0 ? 0.0f : snow_ ? 1.0f : (lightA + (1 - lightA) * std::sqrt(precip)) * (1 - f.snowMix) + f.snowMix;
     {
         const int band = precip <= 0 ? 0 : precip < 0.15f ? 1 : precip < 0.4f ? 2 : precip < 0.7f ? 3 : 4;
         if (band != loggedBand_) {
@@ -1064,8 +1141,10 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     // Our drops fall faster than real ones (rain_fall_mps against ~9 m/s),
     // so the wind is scaled alike to keep the real slant; snow as it is.
     const double windK = std::max(p.wind_scale, 0.0f) *
-                         (1.0 + (std::max(p.rain_fall_mps, 1.0f) / 9.0 - 1.0) * (1.0 - f.snowMix));
-    const Vec3 u = {windK * f.wind.x - k * f.cameraVel.x, windK * f.wind.y - f.fallSpeed - k * f.cameraVel.y,
+                         (snow_ ? 1.0 : 1.0 + (std::max(p.rain_fall_mps, 1.0f) / 9.0 - 1.0) * (1.0 - f.snowMix));
+    // Snow falls at snow_fall_mps, however much rain is mixed in.
+    const double fall = snow_ ? std::max(p.snow_fall_mps, 0.1f) : f.fallSpeed;
+    const Vec3 u = {windK * f.wind.x - k * f.cameraVel.x, windK * f.wind.y - fall - k * f.cameraVel.y,
                     windK * f.wind.z - k * f.cameraVel.z};
     {
         // Log the wind as it changes (every 2 m/s or 20 degrees), to check it is read.
@@ -1076,7 +1155,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             loggedWind_ = ws;
             loggedWindFrom_ = from;
             xppLog("Wind at the aircraft: %.1f m/s (%.0f kt) from %03.0f deg; rain leans %.0f deg from vertical",
-                   ws, ws * 1.94384, from, std::atan2(windK * ws, std::max(f.fallSpeed, 0.1f)) * kRadToDeg);
+                   ws, ws * 1.94384, from, std::atan2(windK * ws, std::max(fall, 0.1)) * kRadToDeg);
         }
     }
     const float speed = static_cast<float>(len(u));
@@ -1212,7 +1291,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             }
             // Drops move along -z: from the box's far side down to the fuselage.
             const double fallTo = std::max(0.0, bz - zmin);
-            const double m = std::min(0.5 + 0.2 * fallTo, 8.0);
+            const double m = std::min(0.5 + std::tan((gSpreadDeg + 2) / kRadToDeg) * fallTo, 8.0);
             Outline o = o0;
             o.xmin -= m;
             o.xmax += m;

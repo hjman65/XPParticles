@@ -294,6 +294,8 @@ int drawCallback(XPLMDrawingPhase, int isBefore, void*)
 float particleLoop(float, float, int, void*)
 {
     gParticles.update(gSim.update(gSettings.p), gSettings.p);
+    // Rain turned to snow or back: the particle files differ, so reload them.
+    if (gParticles.restartWanted()) gParticles.start(parentDir(gIniPath), gSettings.p, false);
     return -1.0f;
 }
 
