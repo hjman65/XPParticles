@@ -501,9 +501,16 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double count = densityAt(seg) * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
-    const double width = snow_ ? p.beam_snow_size_m : p.particle_width_m;
+    // Far down a beam a snowflake is less than a pixel: it sparkles on and
+    // off as it moves across pixels. Flakes there are drawn bigger, at least
+    // beam_snow_far_mrad across, as you'd see them blurred together.
+    const double width = snow_ ? std::max(static_cast<double>(p.beam_snow_size_m),
+                                          seg.d * std::max(p.beam_snow_far_mrad, 0.0f) * 0.001)
+                               : p.particle_width_m;
+    // Rain drops are full strength from birth (the beam fills at once when
+    // switched on); flakes fade in and out, or each one flashes.
     const Layer L = {"beam", maxFor(count), width, snow_ ? width : p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, snow_};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
     // halves emit, below and above stay empty.

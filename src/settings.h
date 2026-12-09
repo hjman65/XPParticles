@@ -92,11 +92,12 @@
     X(snow_additive, 1.0f, "1 = flakes add light (never dark specks), 0 = painted over the scene")    \
     X(snow_flutter_deg, 15.0f, "How far each flake's path strays from straight (degrees): flutter")   \
     X(beam_snow_size_m, 0.025f, "Snow in the light beams: flake size (m)")                             \
+    X(beam_snow_far_mrad, 0.8f, "Snow in the light beams: flakes far away drawn at least this wide (milliradians), so they don't sparkle") \
     X(beam_snow_alpha, 0.5f, "Snow in the light beams: opacity at the brightest (0..1); lit flakes shine") \
     X(beam_snow_density, 0.7f, "Snow in the light beams: flakes relative to the snow around them (1 = as many; more = denser in the lights)") \
     X(snow_size_min, 0.25f, "Smallest flakes, as a share of snow_width_m / snow_far_width_m")         \
     X(snow_size_max, 1.6f, "Biggest flakes, as a share of snow_width_m / snow_far_width_m")           \
-    X(beam_snow_life_s, 1.5f, "Snow in the light beams: how long each flake glows (s)")              \
+    X(beam_snow_life_s, 3.0f, "Snow in the light beams: how long each flake glows (s)")              \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
     X(light_color_r, 1.0f, "Aircraft light color, red")                                                \
