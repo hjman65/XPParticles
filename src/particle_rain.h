@@ -83,6 +83,7 @@ private:
     AircraftLights acfLights_;
     std::vector<AcfBeam> beamDefs_;
     bool fallback_ = false;
+    std::vector<int> beamOn_; // last on/off state of each beam, for the log
     double mainDensity_ = 0; // near-layer particles per m^3 in full rain
     int lastInside_ = -1;
 

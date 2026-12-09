@@ -23,9 +23,12 @@ struct AcfBeam {
     struct Ratio {
         XPLMDataRef ref = nullptr;
         int index = -1; // -1 = not an array
+        std::string name; // for the log
+        bool same(const Ratio& o) const { return ref == o.ref && index == o.index; }
     };
     std::vector<Ratio> ratios;
     int lights = 1; // how many of the aircraft's lights this beam stands for
+    std::string sources() const; // the brightness datarefs, for the log
 };
 
 class AircraftLights {

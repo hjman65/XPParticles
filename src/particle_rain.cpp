@@ -25,7 +25,8 @@ namespace {
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
-const int kBeamSegments = 5;    // boxes along each beam
+const int kBeamSegments = 5;    // boxes along each beam, or fewer (at least 3) when there are many beams
+const int kMaxBeams = 10;
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
 const double kBeamTotal = 40000; // most drops in all beams together (v0.5.0, with ~90000, crashed X-Plane once drawing)
 
@@ -563,7 +564,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     beamDefs_.clear();
     fallback_ = false;
     if (p.beam_rain != 0) {
-        const int maxBeams = kMaxSegments / kBeamSegments;
+        const int maxBeams = kMaxBeams;
         if (p.beam_from_aircraft != 0) {
             // An exception must never reach X-Plane: that crashes it.
             try {
@@ -599,13 +600,16 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     // Beam segments: boxes along each beam, as wide as its cone there, from
     // beam_start_m to beam_length_m from the lamp, longer further out.
     segments_.clear();
+    beamOn_.clear();
     {
         const double s0 = std::max(p.beam_start_m, 0.5f);
         const double s1 = std::max(static_cast<double>(p.beam_length_m), s0 + 1);
-        const double q = std::pow(s1 / s0, 1.0 / kBeamSegments);
+        const int nb = std::max(1, static_cast<int>(beamDefs_.size()));
+        const int perBeam = std::max(3, std::min(kBeamSegments, kMaxSegments / nb));
+        const double q = std::pow(s1 / s0, 1.0 / perBeam);
         for (size_t b = 0; b < beamDefs_.size(); ++b) {
             const double t = std::tan(clampd(beamDefs_[b].halfDeg, 2, 40) / kRadToDeg);
-            for (int k = 0; k < kBeamSegments && static_cast<int>(segments_.size()) < kMaxSegments; ++k) {
+            for (int k = 0; k < perBeam && static_cast<int>(segments_.size()) < kMaxSegments; ++k) {
                 const double a = s0 * std::pow(q, k), e = s0 * std::pow(q, k + 1);
                 const double h = std::min(0.5 * (e - a), kBeamMaxHalf);
                 const double d = a + h;
@@ -944,6 +948,12 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // On or off at once, like the lamp: no fading with the light's
         // brightness, and switching off removes the drops already falling.
         show(beams_[i], strength > 0);
+        if (beamOn_.size() != beamDefs_.size()) beamOn_.assign(beamDefs_.size(), -1);
+        if (beamOn_[sg.beam] != (strength > 0)) {
+            beamOn_[sg.beam] = strength > 0;
+            xppLog("Beam rain: beam %d %s (%s)", sg.beam, strength > 0 ? "on" : "off",
+                   fallback_ ? "light_* settings" : D.sources().c_str());
+        }
         float* v = beams_[i].values.data();
         const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
