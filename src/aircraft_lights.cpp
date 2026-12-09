@@ -1,0 +1,323 @@
+#include "aircraft_lights.h"
+
+#include "log.h"
+
+#include "XPLMPlanes.h"
+#include "XPLMUtilities.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <system_error>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+const double kPi = 3.14159265358979323846;
+
+std::string lower(std::string s)
+{
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+double dotv(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+double lenv(const Vec3& a) { return std::sqrt(dotv(a, a)); }
+Vec3 subv(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+// Parameter names of X-Plane's named lights (LIGHT_PARAM_DEF <name> <n> <names...>),
+// from its light definition files. Read once.
+const std::map<std::string, std::vector<std::string>>& lightDefs()
+{
+    static std::map<std::string, std::vector<std::string>> defs;
+    static bool read = false;
+    if (read) return defs;
+    read = true;
+    char sys[2048] = {0};
+    XPLMGetSystemPath(sys);
+    std::error_code ec;
+    int files = 0;
+    fs::recursive_directory_iterator it(fs::u8path(sys) / "Resources", fs::directory_options::skip_permission_denied,
+                                        ec),
+        end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string name = lower(it->path().filename().u8string());
+        if (name.find("light") == std::string::npos || it->path().extension() != ".txt") continue;
+        std::ifstream in(it->path());
+        std::string line;
+        bool any = false;
+        while (std::getline(in, line)) {
+            std::istringstream ls(line);
+            std::string key, light;
+            int n = 0;
+            if (!(ls >> key) || key != "LIGHT_PARAM_DEF" || !(ls >> light >> n)) continue;
+            std::vector<std::string> params;
+            std::string p;
+            while (static_cast<int>(params.size()) < n && ls >> p) params.push_back(p);
+            defs[light] = params;
+            any = true;
+        }
+        files += any;
+    }
+    xppLog("Light definitions: %d named lights with parameters, from %d file(s)", static_cast<int>(defs.size()),
+           files);
+    return defs;
+}
+
+int indexOf(const std::vector<std::string>& v, const char* name)
+{
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i] == name) return static_cast<int>(i);
+    return -1;
+}
+
+bool isBeamName(const std::string& n, bool& taxi)
+{
+    const std::string l = lower(n);
+    taxi = l.find("taxi") != std::string::npos || l.find("turnoff") != std::string::npos ||
+           l.find("runway") != std::string::npos;
+    return taxi || l.find("landing") != std::string::npos;
+}
+
+// Cone half-angle from a light's width parameter: X-Plane gives spill cones
+// as a cosine. Values that don't look like one fall back to typical beams.
+double halfAngle(double w, bool taxi)
+{
+    double deg;
+    if (w >= 0.5 && w < 1.0) deg = std::acos(w) * 180.0 / kPi;
+    else if (w > 0.0 && w < 0.5) deg = std::acos(1.0 - w) * 180.0 / kPi;
+    else deg = taxi ? 25 : 12;
+    return std::min(std::max(deg, 3.0), 40.0);
+}
+
+struct Found {
+    Vec3 pos, dir;
+    double half;
+    bool taxi;
+    AcfBeam::Ratio ratio;
+    double rawWidth;
+};
+
+AcfBeam::Ratio ratioRef(const std::string& spec, bool taxi, int index)
+{
+    AcfBeam::Ratio r;
+    std::string name = spec;
+    const size_t br = spec.find('[');
+    if (br != std::string::npos) {
+        name = spec.substr(0, br);
+        index = std::atoi(spec.c_str() + br + 1);
+    }
+    if (!name.empty()) r.ref = XPLMFindDataRef(name.c_str());
+    if (!r.ref) {
+        r.ref = XPLMFindDataRef(taxi ? "sim/flightmodel2/lights/taxi_lights_brightness_ratio"
+                                     : "sim/flightmodel2/lights/landing_lights_brightness_ratio");
+    }
+    if (r.ref && (XPLMGetDataRefTypes(r.ref) & (xplmType_FloatArray | xplmType_IntArray)))
+        r.index = std::max(index, 0);
+    return r;
+}
+
+void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out, int& lines)
+{
+    std::ifstream in(file);
+    if (!in) return;
+    const auto& defs = lightDefs();
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        std::string key;
+        if (!(ls >> key)) continue;
+        if (key == "LIGHT_PARAM") {
+            std::string name;
+            double x, y, z;
+            if (!(ls >> name >> x >> y >> z)) continue;
+            bool taxi;
+            if (!isBeamName(name, taxi)) continue;
+            ++lines;
+            auto d = defs.find(name);
+            if (d == defs.end()) continue;
+            std::vector<std::string> vals;
+            std::string v;
+            while (ls >> v) vals.push_back(v);
+            const auto& pn = d->second;
+            const int dx = indexOf(pn, "DX"), dy = indexOf(pn, "DY"), dz = indexOf(pn, "DZ");
+            if (dx < 0 || dy < 0 || dz < 0 || std::max({dx, dy, dz}) >= static_cast<int>(vals.size())) continue;
+            int wi = indexOf(pn, "WIDTH");
+            if (wi < 0) wi = indexOf(pn, "SEMI");
+            const int ii = indexOf(pn, "INDEX");
+            Found f;
+            f.dir = {std::atof(vals[dx].c_str()), std::atof(vals[dy].c_str()), std::atof(vals[dz].c_str())};
+            f.rawWidth = (wi >= 0 && wi < static_cast<int>(vals.size())) ? std::atof(vals[wi].c_str()) : -1;
+            const int index = (ii >= 0 && ii < static_cast<int>(vals.size())) ? std::atoi(vals[ii].c_str()) : 0;
+            f.pos = {x + offset.x - cg.x, y + offset.y - cg.y, z + offset.z - cg.z};
+            f.taxi = taxi;
+            f.half = halfAngle(f.rawWidth, taxi);
+            f.ratio = ratioRef("", taxi, index);
+            if (lenv(f.dir) > 1e-6) out.push_back(f);
+        } else if (key == "LIGHT_SPILL_CUSTOM") {
+            // x y z r g b a size dx dy dz semi dataref
+            double x, y, z, r, g, b, a, size, dx, dy, dz, semi;
+            std::string ref;
+            if (!(ls >> x >> y >> z >> r >> g >> b >> a >> size >> dx >> dy >> dz >> semi)) continue;
+            ls >> ref;
+            bool taxi;
+            if (!isBeamName(ref, taxi)) continue;
+            ++lines;
+            Found f;
+            f.pos = {x + offset.x - cg.x, y + offset.y - cg.y, z + offset.z - cg.z};
+            f.dir = {dx, dy, dz};
+            f.rawWidth = semi;
+            f.taxi = taxi;
+            f.half = halfAngle(semi, taxi);
+            f.ratio = ratioRef(ref, taxi, 0);
+            if (lenv(f.dir) > 1e-6) out.push_back(f);
+        }
+    }
+}
+
+} // namespace
+
+float AircraftLights::ratio(const AcfBeam& b)
+{
+    float best = 0;
+    for (const AcfBeam::Ratio& r : b.ratios) {
+        if (!r.ref) continue;
+        float v = 0;
+        const XPLMDataTypeID t = XPLMGetDataRefTypes(r.ref);
+        if (t & xplmType_FloatArray) XPLMGetDatavf(r.ref, &v, r.index, 1);
+        else if (t & xplmType_IntArray) {
+            int i = 0;
+            XPLMGetDatavi(r.ref, &i, r.index, 1);
+            v = static_cast<float>(i);
+        } else if (t & xplmType_Float) v = XPLMGetDataf(r.ref);
+        else if (t & xplmType_Double) v = static_cast<float>(XPLMGetDatad(r.ref));
+        else if (t & xplmType_Int) v = static_cast<float>(XPLMGetDatai(r.ref));
+        best = std::max(best, v);
+    }
+    return std::min(std::max(best, 0.0f), 1.0f);
+}
+
+const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
+{
+    char file[512] = {0}, path[2048] = {0};
+    XPLMGetNthAircraftModel(0, file, path);
+    if (path == scannedPath_ && maxBeams == scannedMax_) return beams_;
+    scannedPath_ = path;
+    scannedMax_ = maxBeams;
+    beams_.clear();
+    if (!path[0]) return beams_;
+
+    // The .acf: the default CG (from the reference point, ft) and the objects
+    // with their offsets (ft).
+    const fs::path acf = fs::u8path(path);
+    std::ifstream in(acf);
+    std::map<int, std::string> objFile;
+    std::map<int, Vec3> objOff;
+    Vec3 cg;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.size() < 3 || line[0] != 'P' || line[1] != ' ') continue;
+        std::istringstream ls(line.substr(2));
+        std::string key;
+        if (!(ls >> key)) continue;
+        std::string rest;
+        std::getline(ls, rest);
+        rest.erase(0, rest.find_first_not_of(" \t"));
+        while (!rest.empty() && (rest.back() == '\r' || rest.back() == ' ')) rest.pop_back();
+        const double val = std::atof(rest.c_str());
+        if (key == "acf/_cgY") cg.y = val * 0.3048;
+        else if (key == "acf/_cgZ") cg.z = val * 0.3048;
+        else if (key.rfind("_obja/", 0) == 0) {
+            const int n = std::atoi(key.c_str() + 6);
+            const std::string field = key.substr(key.find('/', 6) + 1);
+            if (field == "_v10_att_file_stl") objFile[n] = rest;
+            else if (field == "_v10_att_x_acf_prt_ref") objOff[n].x = val * 0.3048;
+            else if (field == "_v10_att_y_acf_prt_ref") objOff[n].y = val * 0.3048;
+            else if (field == "_v10_att_z_acf_prt_ref") objOff[n].z = val * 0.3048;
+        }
+    }
+
+    // X-Plane's own figure for the default CG, if it has one (ft from the reference point).
+    if (XPLMDataRef r = XPLMFindDataRef("sim/aircraft/weight/acf_cgY_original")) {
+        const float v = XPLMGetDataf(r);
+        if (v != 0) cg.y = v * 0.3048;
+    }
+    if (XPLMDataRef r = XPLMFindDataRef("sim/aircraft/weight/acf_cgZ_original")) {
+        const float v = XPLMGetDataf(r);
+        if (v != 0) cg.z = v * 0.3048;
+    }
+
+    std::vector<Found> found;
+    int lines = 0, objs = 0;
+    const fs::path dir = acf.parent_path();
+    for (const auto& o : objFile) {
+        if (o.second.empty()) continue;
+        std::error_code ec;
+        fs::path p = dir / "objects" / fs::u8path(o.second);
+        if (!fs::exists(p, ec)) p = dir / fs::u8path(o.second);
+        if (!fs::exists(p, ec)) continue;
+        ++objs;
+        readObj(p, objOff[o.first], cg, found, lines);
+    }
+
+    // Merge lights that are one beam for the rain: duplicates (LODs, glow and
+    // spill parts of one lamp) and neighbours pointing the same way.
+    for (Found& f : found) f.dir = {f.dir.x / lenv(f.dir), f.dir.y / lenv(f.dir), f.dir.z / lenv(f.dir)};
+    for (const Found& f : found) {
+        AcfBeam* into = nullptr;
+        for (AcfBeam& b : beams_)
+            if (b.taxi == f.taxi && dotv(b.dir, f.dir) > std::cos(8 * kPi / 180) && lenv(subv(b.pos, f.pos)) < 4)
+                into = &b;
+        if (!into) {
+            AcfBeam b;
+            b.pos = f.pos;
+            b.dir = f.dir;
+            b.halfDeg = f.half;
+            b.taxi = f.taxi;
+            b.ratios.push_back(f.ratio);
+            beams_.push_back(b);
+            continue;
+        }
+        const double n = into->lights;
+        into->pos = {(into->pos.x * n + f.pos.x) / (n + 1), (into->pos.y * n + f.pos.y) / (n + 1),
+                     (into->pos.z * n + f.pos.z) / (n + 1)};
+        Vec3 d = {into->dir.x * n + f.dir.x, into->dir.y * n + f.dir.y, into->dir.z * n + f.dir.z};
+        into->dir = {d.x / lenv(d), d.y / lenv(d), d.z / lenv(d)};
+        into->halfDeg = std::max(into->halfDeg, f.half);
+        into->lights += 1;
+        bool have = false;
+        for (const AcfBeam::Ratio& r : into->ratios) have |= r.ref == f.ratio.ref && r.index == f.ratio.index;
+        if (!have) into->ratios.push_back(f.ratio);
+    }
+    // Landing lights first, then the most lamps.
+    std::stable_sort(beams_.begin(), beams_.end(), [](const AcfBeam& a, const AcfBeam& b) {
+        return a.taxi != b.taxi ? !a.taxi : a.lights > b.lights;
+    });
+    const int total = static_cast<int>(beams_.size());
+    if (total > maxBeams) beams_.resize(std::max(maxBeams, 0));
+
+    xppLog("Aircraft lights (%s): %d landing/taxi light lines in %d object(s), %d usable, as %d beam(s)%s; "
+           "default CG %.2f m up, %.2f m aft of the reference point",
+           file, lines, objs, static_cast<int>(found.size()), total,
+           total > maxBeams ? " (only the first are used)" : "", cg.y, cg.z);
+    for (size_t i = 0; i < beams_.size(); ++i) {
+        const AcfBeam& b = beams_[i];
+        xppLog("  beam %d: %s, %d lamp(s) at %.1f m right, %.1f m up, %.1f m ahead of the CG, aimed %.1f deg down "
+               "and %.1f deg right, %.1f deg half-angle",
+               static_cast<int>(i), b.taxi ? "taxi" : "landing", b.lights, b.pos.x, b.pos.y, -b.pos.z,
+               -std::asin(std::max(-1.0, std::min(1.0, b.dir.y))) * 180 / kPi,
+               std::atan2(b.dir.x, -b.dir.z) * 180 / kPi, b.halfDeg);
+    }
+    for (const Found& f : found) {
+        if (f.rawWidth < 0) continue;
+        xppLog("  (light width parameter as read: %.4f)", f.rawWidth);
+        break;
+    }
+    return beams_;
+}

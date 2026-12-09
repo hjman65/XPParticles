@@ -1,0 +1,42 @@
+// The user's aircraft's own landing and taxi lights, read from its files.
+//
+// X-Plane aircraft define their lights in the OBJs listed in the .acf, as
+// LIGHT_PARAM <name> x y z <params> (parameter names come from X-Plane's
+// light definition files, LIGHT_PARAM_DEF) or LIGHT_SPILL_CUSTOM. Spill
+// lights carry where they point (DX DY DZ) and how wide the beam is, so beam
+// rain can fill the cones the aircraft really lights.
+#pragma once
+
+#include "sim_state.h"
+
+#include "XPLMDataAccess.h"
+
+#include <string>
+#include <vector>
+
+struct AcfBeam {
+    Vec3 pos;           // aircraft frame relative to the CG: x right, y up, z aft (m)
+    Vec3 dir;           // unit vector, same frame
+    double halfDeg = 10; // half-angle of the cone
+    bool taxi = false;   // taxi or turnoff light (dimmer than landing lights)
+    // Brightness sources: the beam is as bright as the brightest.
+    struct Ratio {
+        XPLMDataRef ref = nullptr;
+        int index = -1; // -1 = not an array
+    };
+    std::vector<Ratio> ratios;
+    int lights = 1; // how many of the aircraft's lights this beam stands for
+};
+
+class AircraftLights {
+public:
+    // Reads the user's aircraft's files if it changed since the last scan.
+    // Returns the beams (empty if none were found).
+    const std::vector<AcfBeam>& scan(int maxBeams);
+    static float ratio(const AcfBeam& b);
+
+private:
+    std::string scannedPath_;
+    int scannedMax_ = 0;
+    std::vector<AcfBeam> beams_;
+};

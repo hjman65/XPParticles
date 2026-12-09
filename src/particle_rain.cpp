@@ -24,8 +24,8 @@ namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
-const double kBeamMinHalf = 3;  // beam boxes at least 6 m: tall enough to reach from the lights to the ground
-const double kBeamMaxHalf = 15; // and at most 30 m (v0.4.8, with 114 m boxes, crashed X-Plane on load)
+const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
+const int kBeamSegments = 5;    // boxes along each beam
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
@@ -307,21 +307,22 @@ std::string emitter(const std::string& name, int type, double life, const std::s
     s << "EMITTER\n NAME " << name << "\n EMIT_MODE STREAM\n";
     s << "SUB_EMITTER\n PARTICLE_TYPE " << type << "\n";
     s << keyed("EMIT_RATE", 1, 0, 0, 0, 200000, 200000, 200000);
-    // Each drop 12% slower or faster.
-    s << keyed("INITIAL_SPEED", 2, 0, 0, 0, 200, 176, 224);
+    // Drops of different sizes fall at different speeds: up to 30% slower or faster.
+    s << keyed("INITIAL_SPEED", 2, 0, 0, 0, 200, 140, 260);
     s << range("ROTATION_SPEED", 1, 1);
     // Slightly different angles, so streaks aren't all parallel. Aimed:
     // heading + 180 and pitch + 90 (degrees, in the object) from datarefs.
+    // Gusts tilt each drop a little differently: up to 9 degrees.
     if (aimed)
-        s << keyed("INITIAL_HEADING", 6, 0, -184, -176, 360, 176, 184)
-          << keyed("INITIAL_PITCH", 7, 0, -94, -86, 180, 86, 94);
+        s << keyed("INITIAL_HEADING", 6, 0, -189, -171, 360, 171, 189)
+          << keyed("INITIAL_PITCH", 7, 0, -99, -81, 180, 81, 99);
     else
-        s << range("INITIAL_HEADING", -4, 4) << range("INITIAL_PITCH", -4, 4);
+        s << range("INITIAL_HEADING", -9, 9) << range("INITIAL_PITCH", -9, 9);
     s << "DX\n" << dx << "DY\n" << dy << "DZ\n" << dz;
     s << range("DLON", 0, 0) << range("DLAT", 0, 0) << range("INITIAL_ROTATION", 0, 0);
-    s << range("INITIAL_SIZE", 0.6, 1.4);
+    s << range("INITIAL_SIZE", 0.4, 1.6);
     s << keyed("INITIAL_ALPHA", 3, 0, 0, 0, 1, 0.35, 1.0);
-    s << range("TIME_TO_LIVE", life * 0.8, life * 1.2);
+    s << range("TIME_TO_LIVE", life * 0.6, life * 1.4);
     s << "END_SUB_EMITTER\n";
     s << "DATAREFS " << drefs.size() + 1 << "\nDREF \n";
     for (const std::string& d : drefs) s << "DREF " << d << "\n";
@@ -419,17 +420,18 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
 {
     const bool additive = p.particle_additive != 0;
     const std::string mode = billboardMode();
-    const double life = std::max(p.particle_life_s, 0.1f);
-    const double vol = std::pow(2.0 * seg.h, 3.0);
+    const double life = std::max(p.beam_life_s, 0.1f);
+    const double vol = 8.0 * seg.r * seg.r * seg.h;
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
-    // Same layout as a main layer (beam systems register the same first datarefs).
+    // One emitter filling the box: rate, speed, opacity, (unused), heading, pitch.
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
-    const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
-                                           n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
-    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, seg.h, life, refs, objLines) +
+    const std::string rate = n[kNear];
+    return pssHeader(tex) + particleBlock(L, mode) +
+           emitter("beam", 0, life, fixedRange(-seg.r, seg.r), fixedRange(-seg.r, seg.r), fixedRange(-seg.h, seg.h),
+                   true, {rate, n[kSpeed], n[kAlpha], rate, rate, n[kHeading], n[kPitch]}, objLines) +
            kPssFooter;
 }
 
@@ -520,23 +522,50 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     mainDensity_ = std::max(p.particle_count, 0.0f) / std::pow(2 * nearBox, 3.0);
     lastInside_ = -1;
 
-    // Beam segments: cubes along each light's beam, each as wide as the beam
-    // there, out to beam_length_m, starting beam_start_m from the light.
-    segments_.clear();
+    // The beams: the aircraft's own landing and taxi lights if it has any
+    // X-Plane describes, or else the light_* settings.
+    beamDefs_.clear();
+    fallback_ = false;
     if (p.beam_rain != 0) {
-        const float outer[FrameState::kNumBeams] = {p.landing_l_outer_deg, p.landing_r_outer_deg, p.taxi_outer_deg};
-        const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
-        for (int b = 0; b < FrameState::kNumBeams; ++b) {
-            if (power[b] <= 0) continue;
-            const double t = std::tan(clampd(outer[b], 2, 40) * 3.14159265358979 / 180.0);
-            // Start a few metres out: drops glowing right at the lamp sit in front of
-            // the cockpit and flash in the pilot's face.
-            double d = std::max(p.beam_start_m, 0.5f);
-            for (int n = 0; n < 10 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
-                const double h = clampd(d * t / (1.0 - t), kBeamMinHalf, kBeamMaxHalf);
-                const double full = mainDensity_ * std::pow(2 * h, 3.0) * std::max(p.beam_density, 0.0f);
-                segments_.push_back({b, d + h, h, full > kBeamCap ? kBeamCap / full : 1.0});
-                d += 2 * h;
+        const int maxBeams = kMaxSegments / kBeamSegments;
+        if (p.beam_from_aircraft != 0) beamDefs_ = acfLights_.scan(maxBeams);
+        if (beamDefs_.empty()) {
+            fallback_ = true;
+            const float x[] = {p.landing_l_x, p.landing_r_x, p.taxi_x}, y[] = {p.landing_l_y, p.landing_r_y, p.taxi_y},
+                        z[] = {p.landing_l_z, p.landing_r_z, p.taxi_z},
+                        pd[] = {p.landing_l_pitch_down, p.landing_r_pitch_down, p.taxi_pitch_down},
+                        yw[] = {p.landing_l_yaw, p.landing_r_yaw, p.taxi_yaw},
+                        outer[] = {p.landing_l_outer_deg, p.landing_r_outer_deg, p.taxi_outer_deg};
+            for (int b = 0; b < FrameState::kNumBeams; ++b) {
+                AcfBeam d;
+                const double a = pd[b] / kRadToDeg, w = yw[b] / kRadToDeg;
+                d.pos = {x[b], y[b], z[b]};
+                d.dir = {std::cos(a) * std::sin(w), -std::sin(a), -std::cos(a) * std::cos(w)};
+                d.halfDeg = outer[b];
+                d.taxi = b == 2;
+                beamDefs_.push_back(d);
+            }
+            xppLog("Beam rain: no landing or taxi lights found in the aircraft's files; using the light_* settings");
+        }
+    }
+
+    // Beam segments: boxes along each beam, as wide as its cone there, from
+    // beam_start_m to beam_length_m from the lamp, longer further out.
+    segments_.clear();
+    {
+        const double s0 = std::max(p.beam_start_m, 0.5f);
+        const double s1 = std::max(static_cast<double>(p.beam_length_m), s0 + 1);
+        const double q = std::pow(s1 / s0, 1.0 / kBeamSegments);
+        for (size_t b = 0; b < beamDefs_.size(); ++b) {
+            const double t = std::tan(clampd(beamDefs_[b].halfDeg, 2, 40) / kRadToDeg);
+            for (int k = 0; k < kBeamSegments && static_cast<int>(segments_.size()) < kMaxSegments; ++k) {
+                const double a = s0 * std::pow(q, k), e = s0 * std::pow(q, k + 1);
+                const double h = std::min(0.5 * (e - a), kBeamMaxHalf);
+                const double d = a + h;
+                // A square as large as the round cone's cross-section in the middle.
+                const double r = clampd(0.886 * t * d, 0.3, kBeamMaxHalf);
+                const double full = mainDensity_ * 8 * r * r * h * std::max(p.beam_density, 0.0f);
+                segments_.push_back({static_cast<int>(b), d, h, r, full > kBeamCap ? kBeamCap / full : 1.0});
             }
         }
     }
@@ -823,55 +852,45 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.
-    // From inside, each segment leaves out the part that would fall inside
-    // the fuselage. Its box has the fuselage along x: the hole is exact
-    // across the fuselage (y) and covers the cube along it (x).
-    const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
+    // Each box lies along its beam (the object's -z), so the drops fill the
+    // cone the lamp lights; they live briefly, so they don't fall far out of it.
     const double falloff = std::max(p.beam_falloff_m, 1.0f);
+    const float beamLife = std::max(p.beam_life_s, 0.1f);
     const Fuselage fu = fuselageOf(f, p);
-    const BoxFrame frames[2] = {boxFrame(f, u, true), boxFrame(f, u, false)};
     const Vec3 fwd = scale(f.acfBack, -1);
+    const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
     for (size_t i = 0; i < segments_.size(); ++i) {
         const Segment& sg = segments_[i];
-        const FrameState::Beam& B = f.beams[sg.beam];
-        const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
-                               (1.0f - 0.85f * f.daylight);
-        // The beam rain starts at the nose: the lights' assumed positions are
-        // near the reference point, so on a long aircraft the first part of
-        // the beam would sit beside the fuselage, where the lit ground ahead
-        // of the nose got no rain.
-        const double lampAhead = dot(sub(B.pos, f.acfPos), fwd);
-        const double toNose = std::max(0.0, fu.front - lampAhead) / std::max(dot(B.dir, fwd), 0.5);
-        const Vec3 centre = add(B.pos, scale(B.dir, sg.d + toNose));
-        // The hole is exact in y but symmetric in x, so it can clear more than
-        // the fuselage. Of the two orientations (fuselage along x or along y),
-        // use the one that clears the least.
-        double w = 0, y0 = 0, y1 = 0; // no hole
-        int pick = 0;
-        if (f.insideView) {
-            double least = 1e30;
-            for (int k = 0; k < 2; ++k) {
-                const Outline o = outline(f, fu, frames[k], centre);
-                double kw = 0, ky0 = 0, ky1 = 0, cleared = 0;
-                if (o.xmax > -sg.h && o.xmin < sg.h && o.ymax > -sg.h && o.ymin < sg.h) {
-                    kw = std::min(std::max(std::fabs(o.xmin), std::fabs(o.xmax)), sg.h);
-                    ky0 = clampd(o.ymin, -sg.h, sg.h);
-                    ky1 = clampd(o.ymax, ky0, sg.h);
-                    cleared = kw * (ky1 - ky0);
-                }
-                if (cleared < least) {
-                    least = cleared;
-                    pick = k;
-                    w = kw;
-                    y0 = ky0;
-                    y1 = ky1;
-                }
-            }
+        const AcfBeam& D = beamDefs_[sg.beam];
+        const Vec3 lamp = add(f.acfPos, add(scale(f.acfRight, D.pos.x), add(scale(f.acfUp, D.pos.y), scale(f.acfBack, D.pos.z))));
+        Vec3 dir = add(scale(f.acfRight, D.dir.x), add(scale(f.acfUp, D.dir.y), scale(f.acfBack, D.dir.z)));
+        dir = scale(dir, 1.0 / std::max(len(dir), 1e-6));
+        float strength;
+        double shift = 0;
+        if (fallback_) {
+            const int k = std::min(sg.beam, FrameState::kNumBeams - 1);
+            strength = f.beams[k].ratio * std::sqrt(std::min(power[k] / 300000.0f, 1.0f));
+            // The settings' lamps sit near the reference point: start the rain
+            // at the nose, so it is over the lit ground rather than beside the fuselage.
+            const double lampAhead = dot(sub(lamp, f.acfPos), fwd);
+            shift = std::max(0.0, fu.front - lampAhead) / std::max(dot(dir, fwd), 0.5);
+        } else {
+            strength = AircraftLights::ratio(D) * (D.taxi ? 0.6f : 1.0f);
         }
-        const BoxFrame& bf = frames[pick];
+        strength *= 1.0f - 0.85f * f.daylight;
+        const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
+
+        BoxFrame bf;
+        bf.psi = std::atan2(dir.x, -dir.z) * kRadToDeg;
+        bf.theta = std::asin(clampd(dir.y, -1, 1)) * kRadToDeg;
+        bf.phi = 0;
+        bf.X = rotate(bf.psi, bf.theta, 0, {1, 0, 0});
+        bf.Y = rotate(bf.psi, bf.theta, 0, {0, 1, 0});
+        bf.Z = rotate(bf.psi, bf.theta, 0, {0, 0, 1});
+
         float* v = beams_[i].values.data();
-        const double rate = strength > 0.01f ? precip * mainDensity_ * std::max(p.beam_density, 0.0f) * sg.thin / life : 0.0;
-        setLayer(v, kNear, sg.h, rate, w, y0, y1);
+        const double count = mainDensity_ * 8 * sg.r * sg.r * sg.h * std::max(p.beam_density, 0.0f) * sg.thin;
+        v[kNear] = strength > 0.01f ? static_cast<float>(precip * count / beamLife) : 0.0f;
         v[kSpeed] = speed;
         v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
         setAim(v, bf, u);

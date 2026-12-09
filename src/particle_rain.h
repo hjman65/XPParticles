@@ -9,10 +9,12 @@
 //
 // X-Plane lights particles only with the sun and sky, not with lamps. So:
 // - the main system: rain around the camera, lit by the sky, faint at night;
-// - beam systems: extra rain along each aircraft light's beam that glows by
-//   itself in proportion to that light, so at night rain shows in your lights.
+// - beam systems: extra rain inside each aircraft light's cone (read from the
+//   aircraft's own light definitions) that glows by itself in proportion to
+//   that light, so at night rain shows where your lights shine.
 #pragma once
 
+#include "aircraft_lights.h"
 #include "settings.h"
 #include "sim_state.h"
 
@@ -50,11 +52,12 @@ public:
     };
 
 private:
-    // A piece of a light beam covered by one beam system: a cube of
-    // half-size h centred d metres along the beam.
+    // A piece of a light beam covered by one beam system: a box along the
+    // beam, h long each way and r wide each way, centred d metres from the
+    // lamp, so stacked boxes follow the cone.
     struct Segment {
         int beam = 0;
-        double d = 0, h = 0;
+        double d = 0, h = 0, r = 0;
         double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
     };
 
@@ -72,6 +75,11 @@ private:
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;
+    // The beams: the aircraft's own lights, or else the light_* settings
+    // (then fallback_ is true and beam i is FrameState beam i).
+    AircraftLights acfLights_;
+    std::vector<AcfBeam> beamDefs_;
+    bool fallback_ = false;
     double mainDensity_ = 0; // near-layer particles per m^3 in full rain
     int lastInside_ = -1;
 

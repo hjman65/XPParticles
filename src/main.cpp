@@ -383,7 +383,12 @@ PLUGIN_API void XPluginDisable(void)
     restoreOverrides();
 }
 
-PLUGIN_API void XPluginReceiveMessage(XPLMPluginID, int, void*) {}
+// A new user aircraft: its lights decide where the beam rain goes.
+PLUGIN_API void XPluginReceiveMessage(XPLMPluginID, int msg, void* param)
+{
+    if (msg == XPLM_MSG_PLANE_LOADED && reinterpret_cast<intptr_t>(param) == 0 && gEnabled)
+        gParticles.start(parentDir(gIniPath), gSettings.p, false);
+}
 
 // Called by the loader before XPluginStart.
 PLUGIN_API void XPPAttachHost(XPPHost* host)
