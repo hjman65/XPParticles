@@ -359,22 +359,24 @@ std::string slotRange(int slot, double lo0, double hi0, double lo1, double hi1)
 // Four emitters: left and right of the hole, and below and above it.
 // refs: side rate, below rate, above rate, w, y0, y1, then speed, alpha,
 // heading, pitch.
-std::string layerEmitters(const std::string& prefix, int type, double b, double life,
+// bx, by, bz: the box's half-sizes (a cube for the main rain; long and
+// narrow along a light beam). The hole fractions keep meaning 0..1 of each.
+std::string layerEmitters(const std::string& prefix, int type, double bx, double by, double bz, double life,
                           const std::vector<std::string>& r, std::string& objLines)
 {
-    const std::string full = fixedRange(-b, b);
+    const std::string fullY = fixedRange(-by, by), fullZ = fixedRange(-bz, bz);
     const std::string& speed = r[6];
     const std::string& alpha = r[7];
     std::string s;
     // Slot 4: w; slot 5: y0 or y1.
-    s += emitter(prefix + "_left", type, life, slotRange(4, -b, 0, -b, -b), full, full, true,
+    s += emitter(prefix + "_left", type, life, slotRange(4, -bx, 0, -bx, -bx), fullY, fullZ, true,
                  {r[0], speed, alpha, r[3], r[3], r[8], r[9]}, objLines);
-    s += emitter(prefix + "_right", type, life, slotRange(4, 0, b, b, b), full, full, true,
+    s += emitter(prefix + "_right", type, life, slotRange(4, 0, bx, bx, bx), fullY, fullZ, true,
                  {r[0], speed, alpha, r[3], r[3], r[8], r[9]}, objLines);
-    s += emitter(prefix + "_below", type, life, slotRange(4, 0, 0, -b, b), slotRange(5, -b, -b, -b, b), full, true,
-                 {r[1], speed, alpha, r[3], r[4], r[8], r[9]}, objLines);
-    s += emitter(prefix + "_above", type, life, slotRange(4, 0, 0, -b, b), slotRange(5, -b, b, b, b), full, true,
-                 {r[2], speed, alpha, r[3], r[5], r[8], r[9]}, objLines);
+    s += emitter(prefix + "_below", type, life, slotRange(4, 0, 0, -bx, bx), slotRange(5, -by, -by, -by, by), fullZ,
+                 true, {r[1], speed, alpha, r[3], r[4], r[8], r[9]}, objLines);
+    s += emitter(prefix + "_above", type, life, slotRange(4, 0, 0, -bx, bx), slotRange(5, -by, by, by, by), fullZ,
+                 true, {r[2], speed, alpha, r[3], r[5], r[8], r[9]}, objLines);
     return s;
 }
 
@@ -411,8 +413,8 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
         return std::vector<std::string>{n[base],     n[base + 1], n[base + 2], n[base + 3], n[base + 4],
                                         n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch]};
     };
-    s += layerEmitters("rain_near", 0, nearBox, life, refsFor(kNear), objLines);
-    s += layerEmitters("rain_far", 1, farBox, life, refsFor(kFar), objLines);
+    s += layerEmitters("rain_near", 0, nearBox, nearBox, nearBox, life, refsFor(kNear), objLines);
+    s += layerEmitters("rain_far", 1, farBox, farBox, farBox, life, refsFor(kFar), objLines);
     return s + kPssFooter;
 }
 
@@ -427,12 +429,13 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.particle_length, p.beam_alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
-    // One emitter filling the box: rate, speed, opacity, (unused), heading, pitch.
+    // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
+    // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
+    // halves emit, below and above stay empty.
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
-    const std::string rate = n[kNear];
-    return pssHeader(tex) + particleBlock(L, mode) +
-           emitter("beam", 0, life, fixedRange(-seg.r, seg.r), fixedRange(-seg.r, seg.r), fixedRange(-seg.h, seg.h),
-                   true, {rate, n[kSpeed], n[kAlpha], rate, rate, n[kHeading], n[kPitch]}, objLines) +
+    const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
+                                           n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
+    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, seg.r, seg.r, seg.h, life, refs, objLines) +
            kPssFooter;
 }
 
@@ -911,7 +914,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
         float* v = beams_[i].values.data();
         const double count = mainDensity_ * 8 * sg.r * sg.r * sg.h * std::max(p.beam_density, 0.0f) * sg.thin;
-        v[kNear] = strength > 0.01f ? static_cast<float>(precip * count / beamLife) : 0.0f;
+        // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
+        v[kNear] = strength > 0.01f ? static_cast<float>(0.5 * precip * count / beamLife) : 0.0f;
+        v[kNear + 1] = v[kNear + 2] = 0;
+        v[kNear + 3] = 0;
+        v[kNear + 4] = v[kNear + 5] = 0.5f;
         v[kSpeed] = speed;
         v[kAlpha] = static_cast<float>(strength / (1.0 + (sg.d / falloff) * (sg.d / falloff)));
         setAim(v, bf, u);
