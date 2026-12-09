@@ -28,12 +28,16 @@ const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16
 const double kBeamCap = 5000;   // most drops in one light beam segment (frame rate; 3000 until v0.6.7)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kMaxBeams = 10;
+const double kHazeLife = 2.0;   // seconds each haze sprite lives
+const float kHazeDrift = 1.0f;  // m/s the haze drifts with the rain
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
 const double kBeamTotal = 80000; // most drops in all beams together (40000 until v0.6.7; the v0.5.x crashes were the boxes' orientation, not the count)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
 enum { kSpeed, kAlpha, kHeading, kPitch, kNear, kFar = kNear + 6, kMainRefs = kFar + 6 };
+// A beam system's datarefs: kSpeed..kNear + 5 as above, then the haze's.
+enum { kHazeRate = kNear + 6, kHazeSpeed };
 const double kRadToDeg = 180.0 / 3.14159265358979323846;
 
 // ------------------------------------------------------------------ PNG
@@ -125,6 +129,28 @@ bool writeStreakTexture(const std::string& path)
     return writePng(path, w, h, rgba);
 }
 
+// The beam files' texture when beam haze is on: one soft blob that serves
+// both kinds. Rain streaks are a pixel or two wide, so only its profile along
+// the streak shows (a little shorter than writeStreakTexture's: the beam
+// rain's opacity makes up for it); the haze draws it as a soft, slightly tall
+// sprite.
+bool writeBeamTexture(const std::string& path)
+{
+    const int w = 16, h = 64;
+    std::vector<unsigned char> rgba(static_cast<size_t>(w * h * 4));
+    for (int y = 0; y < h; ++y) {
+        const double v = ((y + 0.5) / h - 0.5) / 0.3;
+        for (int x = 0; x < w; ++x) {
+            const double u = (x + 0.5 - w * 0.5) / (w * 0.22);
+            const double a = std::exp(-u * u - v * v);
+            unsigned char* p = &rgba[static_cast<size_t>((y * w + x) * 4)];
+            p[0] = p[1] = p[2] = 255;
+            p[3] = static_cast<unsigned char>(std::lround(std::min(1.0, a) * 255.0));
+        }
+    }
+    return writePng(path, w, h, rgba);
+}
+
 // ------------------------------------------------------------------ PSS
 
 // A keyframe table that is constant over particle life.
@@ -192,7 +218,8 @@ void ParticleRain::registerDatarefs()
                     "far_y0", "far_y1"});
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
-                       {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
+                       {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1",
+                        "haze_rate", "haze_speed"});
 }
 
 void ParticleRain::unregisterDatarefs()
@@ -446,7 +473,10 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
-    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
+    const bool haze = p.beam_haze != 0;
+    // With haze the streak texture is a little shorter (writeBeamTexture).
+    const double alpha = std::min(1.0, p.beam_alpha * (haze ? 1.2 : 1.0));
+    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length, alpha, 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
@@ -454,8 +484,35 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
     const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
                                            n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
-    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), life, refs, objLines) +
-           kPssFooter;
+    std::string s = pssHeader(haze ? beamTex_ : tex) + particleBlock(L, mode);
+    if (haze) {
+        // The haze: a few large, soft, nearly clear sprites in the same box,
+        // drifting slowly with the rain, as bright as the beam (same alpha
+        // dataref, so same switching and glow curve). Particle type 1.
+        double size, hazeCount;
+        hazeOf(seg, p, size, hazeCount);
+        // Width and length alike, so a billboard is as tall as it is wide
+        // whichever of the two X-Plane uses for its height.
+        const Layer H = {"beam_haze", maxFor(hazeCount), size, size, clampd(p.beam_haze_alpha, 0, 1), 0.0, 1.0,
+                         {p.light_color_r, p.light_color_g, p.light_color_b}, true, true};
+        s += particleBlock(H, "BILLBOARD");
+    }
+    s += layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), life, refs, objLines);
+    if (haze) {
+        const std::vector<std::string> hr = {n[kHazeRate], n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
+                                             n[kNear + 5], n[kHazeSpeed], n[kAlpha],   n[kHeading],  n[kPitch]};
+        s += layerEmitters("beam_haze", 1, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), kHazeLife, hr,
+                           objLines);
+    }
+    return s + kPssFooter;
+}
+
+// A beam box's haze sprites: their width (m) and how many live at once.
+void ParticleRain::hazeOf(const Segment& sg, const Params& p, double& size, double& count)
+{
+    const double a = segHalf(sg, p, 0), b = segHalf(sg, p, 1), c = segHalf(sg, p, 2);
+    size = clampd(0.7 * std::min({1.5 * a, b, c}), 1.2, 9.0) * clampd(p.beam_haze_size, 0.2, 5);
+    count = clampd(1.5 * segVolume(sg, p) / std::pow(size, 3.0), 4, std::max(p.beam_haze_count, 4.0f));
 }
 
 // ------------------------------------------------------------- lifetime
@@ -547,7 +604,8 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     const std::string gen =
         "rain_" + std::to_string(static_cast<unsigned long>(std::time(nullptr)) % 100000) + "_" + std::to_string(++counter);
     const std::string tex = gen + ".png";
-    if (!writeStreakTexture(dir + tex)) {
+    beamTex_ = gen + "_beam.png";
+    if (!writeStreakTexture(dir + tex) || (p.beam_haze != 0 && !writeBeamTexture(dir + beamTex_))) {
         xppLog("Could not write the particle texture to %s", dir.c_str());
         return;
     }
@@ -1133,6 +1191,15 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
             rate = std::max(rate, std::min(0.25 * precip * count / frameDt_, 90000.0));
         v[kNear] = strength > 0.01f ? static_cast<float>(rate) : 0.0f;
+        if (p.beam_haze != 0) {
+            double size, hazeCount;
+            hazeOf(sg, p, size, hazeCount);
+            double hr = 0.5 * precip * hazeCount / kHazeLife;
+            if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
+                hr = std::max(hr, std::min(0.25 * precip * hazeCount / frameDt_, 5000.0));
+            v[kHazeRate] = strength > 0.01f ? static_cast<float>(hr) : 0.0f;
+            v[kHazeSpeed] = kHazeDrift;
+        }
         v[kNear + 1] = v[kNear + 2] = 0;
         v[kNear + 3] = 0;
         v[kNear + 4] = v[kNear + 5] = 0.5f;
