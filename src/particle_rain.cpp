@@ -565,6 +565,7 @@ Params ParticleRain::effective(const Params& in) const
     p.particle_emissive = in.snow_emissive;
     p.particle_night_visibility = in.snow_night_visibility;
     p.beam_alpha = in.beam_snow_alpha;
+    p.beam_density = in.beam_snow_density;
     p.beam_life_s = in.beam_snow_life_s;
     p.beam_speed_scale = 1.0f; // flakes fall as slowly in the lights as outside
     return p;
@@ -1154,8 +1155,18 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
                          (snow_ ? 1.0 : 1.0 + (std::max(p.rain_fall_mps, 1.0f) / 9.0 - 1.0) * (1.0 - f.snowMix));
     // Snow falls at snow_fall_mps, however much rain is mixed in.
     const double fall = snow_ ? std::max(p.snow_fall_mps, 0.1f) : f.fallSpeed;
-    const Vec3 u = {windK * f.wind.x - k * f.cameraVel.x, windK * f.wind.y - fall - k * f.cameraVel.y,
-                    windK * f.wind.z - k * f.cameraVel.z};
+    // Flakes leave up to gSpreadDeg off their path: in snow, keep the wind
+    // from laying the path so flat that some of them would rise (at least
+    // the spread + 5 deg below level). The aircraft's own motion is not
+    // limited: at speed the snow comes at you.
+    double wk = windK;
+    if (snow_) {
+        const double wh = std::hypot(f.wind.x, f.wind.z) * windK;
+        const double maxH = fall / std::tan((gSpreadDeg + 5) / kRadToDeg);
+        if (wh > maxH) wk = windK * maxH / wh;
+    }
+    const Vec3 u = {wk * f.wind.x - k * f.cameraVel.x, wk * f.wind.y - fall - k * f.cameraVel.y,
+                    wk * f.wind.z - k * f.cameraVel.z};
     {
         // Log the wind as it changes (every 2 m/s or 20 degrees), to check it is read.
         const double ws = std::hypot(f.wind.x, f.wind.z);
