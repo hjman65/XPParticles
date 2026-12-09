@@ -50,7 +50,7 @@
     X(beam_length_m, 200.0f, "How far along each beam rain is lit (m)")                                \
     X(beam_near_brightness, 0.05f, "Beam rain brightness right at the lamp, as a share of its brightest (0..1)") \
     X(beam_taxi_brightness, 0.35f, "Taxi and runway turnoff lights' beam rain: share of the landing lights' drops (0..1)") \
-    X(beam_haze, 1.0f, "1 = a soft haze of light in each beam (rain too fine to see one by one), 0 = off") \
+    X(beam_haze, 0.0f, "1 = a soft haze of light in each beam (experimental), 0 = off") \
     X(beam_haze_brightness, 0.03f, "Haze brightness at the beam's brightest (0..1): its colour, so it never vanishes") \
     X(beam_haze_alpha, 0.06f, "Haze sprite opacity (0..1); keep it above ~0.03 or X-Plane drops the sprites") \
     X(beam_haze_size, 0.5f, "Haze sprite size, relative to the box (smaller = smoother but more sprites)") \
