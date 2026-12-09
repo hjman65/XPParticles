@@ -428,13 +428,13 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
 // long and narrow, or with beam_shape = 0 a cube.
 double ParticleRain::segHalf(const Segment& sg, const Params& p, int axis)
 {
-    if (p.beam_shape == 0) return std::max(sg.h, sg.r);
-    return axis == 0 ? sg.h : sg.r;
+    if (p.beam_shape == 0) return std::max(sg.h, std::max(sg.r, sg.vz));
+    return axis == 0 ? sg.h : axis == 1 ? sg.r : sg.vz;
 }
 
 double ParticleRain::segVolume(const Segment& sg, const Params& p)
 {
-    return 8.0 * segHalf(sg, p, 0) * segHalf(sg, p, 1) * segHalf(sg, p, 1);
+    return 8.0 * segHalf(sg, p, 0) * segHalf(sg, p, 1) * segHalf(sg, p, 2);
 }
 
 std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, const Segment& seg,
@@ -458,7 +458,7 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
     const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
                                            n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
-    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 1), life, refs, objLines) +
+    return pssHeader(tex) + particleBlock(L, mode) + layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), life, refs, objLines) +
            kPssFooter;
 }
 
@@ -625,7 +625,13 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 a += 2 * h;
                 // A square as large as the round cone's cross-section in the middle.
                 const double r = clampd(0.886 * t * d, 0.3, kBeamMaxHalf);
-                Segment sg = {static_cast<int>(b), d, h, r, 1.0, k, 1.0};
+                Segment sg = {static_cast<int>(b), d, h, r, 1.0, k, 1.0, r, 0.0};
+                // A taxi light under the fuselage (on the nose gear): the nose
+                // blocks its light going up, so no rain above the lamp.
+                if (beamDefs_[b].taxi && std::fabs(beamDefs_[b].pos.x) < 1.5) {
+                    sg.vz = 0.5 * r;
+                    sg.lift = -0.5 * r;
+                }
                 const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
                 if (full > kBeamCap) sg.thin = kBeamCap / full;
                 segments_.push_back(sg);
@@ -968,9 +974,9 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
 // How bright beam rain is d metres from the lamp, before scaling:
 // beam_near_brightness at the lamp, rising (half way at beam_rise_m), then
 // fading with beam_falloff_m.
-double ParticleRain::glow(double d, const Params& p)
+double ParticleRain::glow(double d, const Params& p, bool taxi)
 {
-    const double rise = std::max(p.beam_rise_m, 0.1f), fall = std::max(p.beam_falloff_m, 1.0f);
+    const double rise = std::max(taxi ? p.beam_taxi_rise_m : p.beam_rise_m, 0.1f), fall = std::max(p.beam_falloff_m, 1.0f);
     const double up = (d / rise) * (d / rise);
     const double nearShare = clampd(p.beam_near_brightness, 0, 1);
     return (nearShare + (1.0 - nearShare) * up / (1.0 + up)) / (1.0 + (d / fall) * (d / fall));
@@ -1019,7 +1025,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     // Each box lies along its beam (the object's -z), so the drops fill the
     // cone the lamp lights; they live briefly, so they don't fall far out of it.
     double glowPeak = 1e-6;
-    for (double d = 0; d <= std::max(p.beam_length_m, 1.0f); d += 1.0) glowPeak = std::max(glowPeak, glow(d, p));
+    double glowPeakTaxi = 1e-6;
+    for (double d = 0; d <= std::max(p.beam_length_m, 1.0f); d += 1.0) {
+        glowPeak = std::max(glowPeak, glow(d, p));
+        glowPeakTaxi = std::max(glowPeakTaxi, glow(d, p, true));
+    }
     const float beamLife = std::max(p.beam_life_s, 0.1f);
     const Fuselage fu = fuselageOf(f, p);
     const Vec3 fwd = scale(f.acfBack, -1);
@@ -1044,8 +1054,9 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             // landing lights ~765000), else a guess by kind. Fourth root and
             // at least 0.8: the square root left the 777's taxi (85000 cd,
             // 0.33) and turnoff lights (12000 cd, 0.15) all but invisible.
-            const float k = D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.8, 1.0))
-                                     : (D.taxi ? 0.6f : 1.0f);
+            const float k = D.taxi ? clampd(p.beam_taxi_brightness, 0, 1)
+                                   : D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.8, 1.0))
+                                              : 1.0f;
             const float r = AircraftLights::ratio(D);
             strength = (lightIsOn(sg.beam, r) ? 1.0f : 0.0f) * k;
             // Diagnostics: each lamp's switch datarefs as they change.
@@ -1065,7 +1076,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
             }
         }
         strength *= 1.0f - 0.85f * f.daylight;
-        const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
+        const Vec3 centre = add(add(lamp, scale(dir, sg.d + shift)), Vec3{0, sg.lift, 0});
 
         // Like every rain box, its z runs the way the drops move (boxes along
         // the light crashed X-Plane, v0.5.0-0.5.2); rolled so x runs along the beam.
@@ -1103,13 +1114,14 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // Dimmer right at the lamp, brightest some way out, fading far away;
         // scaled so the brightest point is full strength (beam_alpha).
         const double room = std::min(static_cast<double>(p.beam_alpha) * kBeamBoostMax, 1.0) / std::max(p.beam_alpha, 1e-6f);
-        v[kAlpha] = static_cast<float>(clampd(strength * glow(sg.d, p) / glowPeak * sg.boost / room, 0, 1));
+        const double peak = D.taxi ? glowPeakTaxi : glowPeak;
+        v[kAlpha] = static_cast<float>(clampd(strength * glow(sg.d, p, D.taxi) / peak * sg.boost / room, 0, 1));
         setAim(v, bf, u);
         // A random shift every frame, as for the main rain (no lines of drops),
         // which also softens the edges between boxes.
         const Vec3 at = add(centre, add(scale(bf.X, jitter(0.4 * segHalf(sg, p, 0))),
                                         add(scale(bf.Y, jitter(0.4 * segHalf(sg, p, 1))),
-                                            scale(bf.Z, jitter(0.4 * segHalf(sg, p, 1))))));
+                                            scale(bf.Z, jitter(0.4 * segHalf(sg, p, 2))))));
         place(beams_[i], at, bf.psi, bf.theta, bf.phi);
     }
 

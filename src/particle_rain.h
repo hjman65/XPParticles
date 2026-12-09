@@ -61,10 +61,12 @@ private:
         double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
         int index = 0;    // which box along its beam (0 = nearest the lamp)
         double boost = 1; // brighter drops where a wide beam's box was thinned more than the narrowest beam's
+        double vz = 0;    // vertical half size (r, or less where the aircraft blocks the light going up)
+        double lift = 0;  // box centre this far above the beam's axis (m; negative = below)
     };
 
     static void show(System& s, bool on);
-    static double glow(double d, const Params& p);
+    static double glow(double d, const Params& p, bool taxi = false);
     static double jitter(double a); // uniform in -a..a
     static double segHalf(const Segment& sg, const Params& p, int axis);
     static double segVolume(const Segment& sg, const Params& p);
