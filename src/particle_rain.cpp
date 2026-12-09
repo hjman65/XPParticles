@@ -26,6 +26,7 @@ const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kBeamSegments = 5;    // boxes along each beam
+const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
 const double kBeamTotal = 40000; // most drops in all beams together (v0.5.0, with ~90000, crashed X-Plane once drawing)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
@@ -253,6 +254,7 @@ struct Layer {
     double emissive; // how much it glows by itself
     float tint[3];
     bool additive;   // ADD: only adds light (clear drops glinting); else BLEND (covers what's behind)
+    bool fadeIn = true; // false: full opacity from birth (drops entering a light beam)
 };
 
 std::string particleBlock(const Layer& L, const std::string& mode)
@@ -267,7 +269,8 @@ std::string particleBlock(const Layer& L, const std::string& mode)
     s << curve("ANIM_CELL_KF", 0);
     s << curve("SIZE_CURVE", L.width);
     // Fade in and out over the particle's life so particles don't pop.
-    s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t0.000000\n\t0.150000\t" << L.alpha << "\n\t0.750000\t"
+    s << "ALPHA_CURVE\nINTERP_MODE LINEAR\n\t0.000000\t" << (L.fadeIn ? 0.0 : L.alpha) << "\n\t0.150000\t"
+      << L.alpha << "\n\t0.750000\t"
       << L.alpha << "\n\t1.000000\t0.000000\nEND_KEYFRAME_TABLE\n";
     s << curve("LENGTH_CURVE", L.length);
     s << " DIFFUSE " << L.lit << "\n AMBIENT " << L.lit << "\n";
@@ -440,8 +443,9 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double vol = segVolume(seg, p);
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
+    // Full opacity from birth: when the light comes on, the beam fills at once.
     const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
-                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive};
+                     {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
     // halves emit, below and above stay empty.
@@ -481,12 +485,24 @@ bool ParticleRain::load(System& s, const std::string& dir, const std::string& ba
         xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
         return false;
     }
-    std::vector<const char*> refs;
-    for (const std::string& n : s.refNames) refs.push_back(n.c_str());
-    refs.push_back(nullptr);
-    s.inst = XPLMCreateInstance(s.obj, refs.data());
+    show(s, true);
     if (!s.inst) xppLog("X-Plane could not create an instance of %s", rel.c_str());
     return s.inst != nullptr;
+}
+
+// Creates or destroys a loaded system's instance; destroying it takes its
+// drops away at once.
+void ParticleRain::show(System& s, bool on)
+{
+    if (on && !s.inst && s.obj) {
+        std::vector<const char*> refs;
+        for (const std::string& n : s.refNames) refs.push_back(n.c_str());
+        refs.push_back(nullptr);
+        s.inst = XPLMCreateInstance(s.obj, refs.data());
+    } else if (!on && s.inst) {
+        XPLMDestroyInstance(s.inst);
+        s.inst = nullptr;
+    }
 }
 
 void ParticleRain::unload(System& s)
@@ -910,13 +926,13 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         double shift = 0;
         if (fallback_) {
             const int k = std::min(sg.beam, FrameState::kNumBeams - 1);
-            strength = f.beams[k].ratio * std::sqrt(std::min(power[k] / 300000.0f, 1.0f));
+            strength = (f.beams[k].ratio > kLightOn ? 1.0f : 0.0f) * std::sqrt(std::min(power[k] / 300000.0f, 1.0f));
             // The settings' lamps sit near the reference point: start the rain
             // at the nose, so it is over the lit ground rather than beside the fuselage.
             const double lampAhead = dot(sub(lamp, f.acfPos), fwd);
             shift = std::max(0.0, fu.front - lampAhead) / std::max(dot(dir, fwd), 0.5);
         } else {
-            strength = AircraftLights::ratio(D) * (D.taxi ? 0.6f : 1.0f);
+            strength = (AircraftLights::ratio(D) > kLightOn ? 1.0f : 0.0f) * (D.taxi ? 0.6f : 1.0f);
         }
         strength *= 1.0f - 0.85f * f.daylight;
         const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
@@ -925,6 +941,9 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // the light crashed X-Plane, v0.5.0-0.5.2); rolled so x runs along the beam.
         const BoxFrame bf = boxFrame(f, u, true, &dir);
 
+        // On or off at once, like the lamp: no fading with the light's
+        // brightness, and switching off removes the drops already falling.
+        show(beams_[i], strength > 0);
         float* v = beams_[i].values.data();
         const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).

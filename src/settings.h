@@ -38,15 +38,15 @@
     X(particle_emissive, 0.01f, "How much streaks glow by themselves (visible at night without lights)") \
     X(particle_night_visibility, 0.2f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
-    X(beam_alpha, 0.05f, "Opacity of rain in the light beams 0..1")                                    \
-    X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \
+    X(beam_alpha, 0.015f, "Opacity of rain in the light beams 0..1")                                    \
+    X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \
     X(beam_from_aircraft, 1.0f, "1 = beam rain follows the aircraft's own landing/taxi lights (from its files); 0 = the light_* settings") \
     X(beam_shape, 1.0f, "1 = beam rain boxes long and narrow along each beam; 0 = cubes") \
     X(beam_streak_length, 0.15f, "Streak length of rain in the light beams, roughly seconds of fall (longer = less like snow)") \
     X(beam_life_s, 0.4f, "How long each drop in a light beam glows (s); short keeps it inside the beam") \
     X(beam_start_m, 3.0f, "Beam rain starts this far from each light (m); for the light_* settings, from the nose") \
     X(beam_length_m, 80.0f, "How far along each beam rain is lit (m)")                                \
-    X(beam_falloff_m, 40.0f, "Beam rain is half as bright this far along the beam (m)")       \
+    X(beam_falloff_m, 80.0f, "Beam rain is half as bright this far along the beam (m)")       \
     X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \

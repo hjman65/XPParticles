@@ -61,6 +61,7 @@ private:
         double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
     };
 
+    static void show(System& s, bool on);
     static double segHalf(const Segment& sg, const Params& p, int axis);
     static double segVolume(const Segment& sg, const Params& p);
     bool load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
