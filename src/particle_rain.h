@@ -74,7 +74,7 @@ private:
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
     void updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale);
 
-    static const int kMaxSegments = 30;
+    static const int kMaxSegments = 40;
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;

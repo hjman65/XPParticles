@@ -26,7 +26,6 @@ namespace {
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
-const int kBeamSegments = 5;    // boxes along each beam, or fewer (at least 3) when there are many beams
 const int kMaxBeams = 10;
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
 const double kBeamTotal = 40000; // most drops in all beams together (v0.5.0, with ~90000, crashed X-Plane once drawing)
@@ -606,15 +605,18 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     {
         const double s0 = std::max(p.beam_start_m, 0.5f);
         const double s1 = std::max(static_cast<double>(p.beam_length_m), s0 + 1);
+        // Each box twice as long as the one before, at most 2 * kBeamMaxHalf,
+        // end to end (no gaps) until the beam's length or the beam's share of
+        // the boxes runs out.
         const int nb = std::max(1, static_cast<int>(beamDefs_.size()));
-        const int perBeam = std::max(3, std::min(kBeamSegments, kMaxSegments / nb));
-        const double q = std::pow(s1 / s0, 1.0 / perBeam);
+        const int perBeam = std::max(3, kMaxSegments / nb);
         for (size_t b = 0; b < beamDefs_.size(); ++b) {
             const double t = std::tan(clampd(beamDefs_[b].halfDeg, 2, 40) / kRadToDeg);
-            for (int k = 0; k < perBeam && static_cast<int>(segments_.size()) < kMaxSegments; ++k) {
-                const double a = s0 * std::pow(q, k), e = s0 * std::pow(q, k + 1);
-                const double h = std::min(0.5 * (e - a), kBeamMaxHalf);
+            double a = s0;
+            for (int k = 0; k < perBeam && a < s1 && static_cast<int>(segments_.size()) < kMaxSegments; ++k) {
+                const double h = std::min(0.5 * a, kBeamMaxHalf);
                 const double d = a + h;
+                a += 2 * h;
                 // A square as large as the round cone's cross-section in the middle.
                 const double r = clampd(0.886 * t * d, 0.3, kBeamMaxHalf);
                 Segment sg = {static_cast<int>(b), d, h, r, 1.0};
@@ -623,11 +625,23 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 segments_.push_back(sg);
             }
         }
-        double total = 0;
-        for (const Segment& sg : segments_)
-            total += mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
-        if (total > kBeamTotal)
-            for (Segment& sg : segments_) sg.thin *= kBeamTotal / total;
+        // Over the budget: thin the big far boxes (already capped), not the
+        // near ones, so the rain close to the lights keeps its density.
+        auto drops = [&](const Segment& sg) {
+            return mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
+        };
+        double total = 0, capped = 0;
+        for (const Segment& sg : segments_) {
+            total += drops(sg);
+            if (sg.thin < 1) capped += drops(sg);
+        }
+        if (total > kBeamTotal) {
+            const double k = capped > 0 ? clampd((kBeamTotal - (total - capped)) / capped, 0.1, 1) : 1;
+            for (Segment& sg : segments_)
+                if (sg.thin < 1 || capped <= 0) sg.thin *= capped > 0 ? k : kBeamTotal / total;
+            total = 0;
+            for (const Segment& sg : segments_) total += drops(sg);
+        }
         xppLog("Beam rain: %d beam(s) in %d boxes, up to %.0f drops", static_cast<int>(beamDefs_.size()),
                static_cast<int>(segments_.size()), std::min(total, kBeamTotal));
     }
