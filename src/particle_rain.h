@@ -77,6 +77,7 @@ private:
     std::string mainSystem(const std::string& tex, const Params& p, std::string& objLines);
     std::string beamSystem(const std::string& tex, const Params& p, const Segment& seg, std::string& objLines);
     static void hazeOf(const Segment& sg, const Params& p, double& size, double& count);
+    static bool hasHaze(const Segment& sg, const Params& p);
     std::string beamTex_; // the beam files' texture with haze (writeBeamTexture)
     static void place(System& s, const Vec3& pos, const Vec3& u);
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);

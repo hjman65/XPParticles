@@ -484,8 +484,9 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const std::vector<std::string>& n = beams_[&seg - segments_.data()].refNames;
     const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
                                            n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
+    const bool hazeHere = haze && hasHaze(seg, p);
     std::string s = pssHeader(haze ? beamTex_ : tex) + particleBlock(L, mode);
-    if (haze) {
+    if (hazeHere) {
         // The haze: a few large, soft, nearly clear sprites in the same box,
         // drifting slowly with the rain, as bright as the beam (same alpha
         // dataref, so same switching and glow curve). Particle type 1.
@@ -493,12 +494,16 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
         hazeOf(seg, p, size, hazeCount);
         // Width and length alike, so a billboard is as tall as it is wide
         // whichever of the two X-Plane uses for its height.
+        // Faint by its colour, not its opacity: X-Plane's night exposure
+        // made 0.025 opacity a white-out (v0.7.2), and much lower opacity
+        // makes particles vanish altogether (v0.6.6).
+        const float k = static_cast<float>(clampd(p.beam_haze_brightness, 0, 1));
         const Layer H = {"beam_haze", maxFor(hazeCount), size, size, clampd(p.beam_haze_alpha, 0, 1), 0.0, 1.0,
-                         {p.light_color_r, p.light_color_g, p.light_color_b}, true, true};
+                         {p.light_color_r * k, p.light_color_g * k, p.light_color_b * k}, true, true};
         s += particleBlock(H, "BILLBOARD");
     }
     s += layerEmitters("beam", 0, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), life, refs, objLines);
-    if (haze) {
+    if (hazeHere) {
         const std::vector<std::string> hr = {n[kHazeRate], n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
                                              n[kNear + 5], n[kHazeSpeed], n[kAlpha],   n[kHeading],  n[kPitch]};
         s += layerEmitters("beam_haze", 1, segHalf(seg, p, 0), segHalf(seg, p, 1), segHalf(seg, p, 2), kHazeLife, hr,
@@ -507,11 +512,18 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     return s + kPssFooter;
 }
 
+// Haze only from beam_haze_start_m out: close to the lamps it sat just in
+// front of the windscreen, a few big blobs filling the view (v0.7.2).
+bool ParticleRain::hasHaze(const Segment& sg, const Params& p)
+{
+    return p.beam_haze != 0 && sg.d >= std::max(p.beam_haze_start_m, 0.0f);
+}
+
 // A beam box's haze sprites: their width (m) and how many live at once.
 void ParticleRain::hazeOf(const Segment& sg, const Params& p, double& size, double& count)
 {
     const double a = segHalf(sg, p, 0), b = segHalf(sg, p, 1), c = segHalf(sg, p, 2);
-    size = clampd(0.7 * std::min({1.5 * a, b, c}), 1.2, 9.0) * clampd(p.beam_haze_size, 0.2, 5);
+    size = clampd(0.7 * std::min({1.5 * a, b, c}), 1.2, 9.0) * clampd(p.beam_haze_size, 0.1, 5);
     count = clampd(1.5 * segVolume(sg, p) / std::pow(size, 3.0), 4, std::max(p.beam_haze_count, 4.0f));
 }
 
@@ -1229,7 +1241,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
             rate = std::max(rate, std::min(0.25 * amount * count / frameDt_, 90000.0));
         v[kNear] = strength > 0.01f ? static_cast<float>(rate) : 0.0f;
-        if (p.beam_haze != 0) {
+        if (hasHaze(sg, p)) {
             double size, hazeCount;
             hazeOf(sg, p, size, hazeCount);
             double hr = 0.5 * amount * hazeCount / kHazeLife;
