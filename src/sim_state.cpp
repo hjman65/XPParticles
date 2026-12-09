@@ -240,20 +240,16 @@ const FrameState& SimState::update(const Params& p)
     f_.fallOffset += f_.fallSpeed * simDt;
     f_.animTime = static_cast<float>(std::fmod(f_.animTime + simDt, 3600.0));
 
-    // --- Camera velocity (finite difference, smoothed, reset on view jumps).
+    // --- The viewer's velocity through the air: the aircraft's. (Until
+    // v0.8.8 it was the camera's own motion, so moving the view around, which
+    // moves the camera fast, swung all the rain and snow toward it as if
+    // flying through it.) A view far from the aircraft (a tower view) stands
+    // still.
     const Vec3 cam = {camX_.get(), camY_.get(), camZ_.get()};
     const Vec3 planeVel = {planeVX_.get(), planeVY_.get(), planeVZ_.get()};
-    if (paused) {
+    const Vec3 planeAt = {planeX_.get(), planeY_.get(), planeZ_.get()};
+    if (paused || length(sub(cam, planeAt)) > 500.0) {
         f_.cameraVel = Vec3();
-    } else if (haveLastCam_ && dt > 1e-4) {
-        const Vec3 v = scale(sub(cam, lastCam_), 1.0 / dt);
-        if (length(sub(v, planeVel)) > 150.0) {
-            // View change or teleport: snap to the aircraft's velocity.
-            f_.cameraVel = planeVel;
-        } else {
-            const double k = 1.0 - std::exp(-dt / 0.08);
-            f_.cameraVel = add(f_.cameraVel, scale(sub(v, f_.cameraVel), k));
-        }
     } else {
         f_.cameraVel = planeVel;
     }
