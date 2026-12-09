@@ -990,6 +990,16 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
         w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + 0.5);
         y0 = std::min(o.ymin, -sy - 0.5);
         y1 = std::max(o.ymax, -sy + 0.5);
+        // Snowflakes leave up to snow_flutter_deg off the box's z (rain only
+        // 9 deg, which the hole needs no room for): widen the hole by how far
+        // a flake can stray sideways in its life, or through the box.
+        if (snow_) {
+            const double travel = std::min(len(u) * std::max(p.particle_life_s, 0.1f), 2 * nearB);
+            const double m = std::min(0.3 + std::tan((gSpreadDeg + 2) / kRadToDeg) * travel, 8.0);
+            w += m;
+            y0 -= m;
+            y1 += m;
+        }
     }
     if (static_cast<int>(inside) != lastInside_) {
         lastInside_ = inside;

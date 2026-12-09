@@ -81,18 +81,18 @@
     X(snow_fall_mps, 1.0f, "Snowflake fall speed (m/s)")                                               \
     X(snow_count, 12000.0f, "Snow, near layer: flakes at full snowfall (max 16000)")                    \
     X(snow_far_count, 10000.0f, "Snow, far layer: flakes at full snowfall (max 16000)")                 \
-    X(snow_width_m, 0.02f, "Snow, near layer: flake size (m)")                                         \
-    X(snow_far_width_m, 0.05f, "Snow, far layer: flake size (m); bigger so distant flakes show")       \
-    X(snow_alpha, 0.55f, "Snow, near layer: flake opacity 0..1")                                       \
-    X(snow_far_alpha, 0.3f, "Snow, far layer: flake opacity 0..1")                                     \
+    X(snow_width_m, 0.015f, "Snow, near layer: flake size (m)")                                         \
+    X(snow_far_width_m, 0.04f, "Snow, far layer: flake size (m); bigger so distant flakes show")       \
+    X(snow_alpha, 0.4f, "Snow, near layer: flake opacity 0..1")                                       \
+    X(snow_far_alpha, 0.22f, "Snow, far layer: flake opacity 0..1")                                     \
     X(snow_life_s, 4.0f, "How long each flake lives (s); slow flakes need longer to fill the space")   \
     X(snow_lit, 0.9f, "How much scene light brightens snow, 0..1 (white flakes catch it)")            \
     X(snow_emissive, 0.06f, "How much flakes glow by themselves, so snow shows at night outside the lights") \
     X(snow_night_visibility, 0.6f, "How much of the snow shows at night outside the lights (0..1)")   \
     X(snow_additive, 1.0f, "1 = flakes add light (never dark specks), 0 = painted over the scene")    \
     X(snow_flutter_deg, 30.0f, "How far each flake's path strays from straight (degrees): flutter")   \
-    X(beam_snow_size_m, 0.03f, "Snow in the light beams: flake size (m)")                             \
-    X(beam_snow_alpha, 0.2f, "Snow in the light beams: opacity at the brightest (0..1)")             \
+    X(beam_snow_size_m, 0.025f, "Snow in the light beams: flake size (m)")                             \
+    X(beam_snow_alpha, 0.15f, "Snow in the light beams: opacity at the brightest (0..1)")             \
     X(beam_snow_life_s, 1.5f, "Snow in the light beams: how long each flake glows (s)")              \
     X(snow_flutter_m, 0.25f, "Sideways flutter amplitude of snowflakes (m)")                           \
     X(snow_temp_c, 1.0f, "Outside temperature (C) where rain turns to snow (blends +-1.5 C)")          \
