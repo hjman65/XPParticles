@@ -40,9 +40,9 @@
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.05f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 1.0f, "Density of beam rain relative to the near layer")                         \
-    X(beam_start_m, 3.0f, "Beam rain starts this far from the light (m), so it does not flash in front of the cockpit") \
+    X(beam_start_m, 3.0f, "Beam rain starts this far ahead of the nose (m), so it does not flash on the windshield") \
     X(beam_length_m, 80.0f, "How far along each beam rain is lit (m)")                                \
-    X(beam_falloff_m, 40.0f, "Beam rain is half as bright at this distance from the light (m)")       \
+    X(beam_falloff_m, 40.0f, "Beam rain is half as bright this far ahead of the nose (m)")       \
     X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \

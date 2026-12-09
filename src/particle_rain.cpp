@@ -24,6 +24,8 @@ namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
+const double kBeamMinHalf = 3;  // beam boxes at least 6 m: tall enough to reach from the lights to the ground
+const double kBeamMaxHalf = 15; // and at most 30 m (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
@@ -453,6 +455,8 @@ bool ParticleRain::load(System& s, const std::string& dir, const std::string& ba
     std::string rel = dir + base + ".obj";
     const std::string root = sys;
     if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
+    // Logged first, so if X-Plane crashes loading it, Log.txt says which one.
+    xppLog("Loading %s", rel.c_str());
     s.obj = XPLMLoadObject(rel.c_str());
     if (!s.obj) {
         xppLog("X-Plane could not load %s; see the lines above from X-Plane for why", rel.c_str());
@@ -529,7 +533,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
             // the cockpit and flash in the pilot's face.
             double d = std::max(p.beam_start_m, 0.5f);
             for (int n = 0; n < 10 && d < p.beam_length_m && static_cast<int>(segments_.size()) < kMaxSegments; ++n) {
-                const double h = std::max(0.4, d * t / (1.0 - t));
+                const double h = clampd(d * t / (1.0 - t), kBeamMinHalf, kBeamMaxHalf);
                 const double full = mainDensity_ * std::pow(2 * h, 3.0) * std::max(p.beam_density, 0.0f);
                 segments_.push_back({b, d + h, h, full > kBeamCap ? kBeamCap / full : 1.0});
                 d += 2 * h;
@@ -826,12 +830,19 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     const double falloff = std::max(p.beam_falloff_m, 1.0f);
     const Fuselage fu = fuselageOf(f, p);
     const BoxFrame frames[2] = {boxFrame(f, u, true), boxFrame(f, u, false)};
+    const Vec3 fwd = scale(f.acfBack, -1);
     for (size_t i = 0; i < segments_.size(); ++i) {
         const Segment& sg = segments_[i];
         const FrameState::Beam& B = f.beams[sg.beam];
         const float strength = B.ratio * std::sqrt(std::min(power[sg.beam] / 300000.0f, 1.0f)) *
                                (1.0f - 0.85f * f.daylight);
-        const Vec3 centre = add(B.pos, scale(B.dir, sg.d));
+        // The beam rain starts at the nose: the lights' assumed positions are
+        // near the reference point, so on a long aircraft the first part of
+        // the beam would sit beside the fuselage, where the lit ground ahead
+        // of the nose got no rain.
+        const double lampAhead = dot(sub(B.pos, f.acfPos), fwd);
+        const double toNose = std::max(0.0, fu.front - lampAhead) / std::max(dot(B.dir, fwd), 0.5);
+        const Vec3 centre = add(B.pos, scale(B.dir, sg.d + toNose));
         // The hole is exact in y but symmetric in x, so it can clear more than
         // the fuselage. Of the two orientations (fuselage along x or along y),
         // use the one that clears the least.
