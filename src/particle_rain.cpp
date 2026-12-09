@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <random>
 #include <set>
 #include <sstream>
@@ -638,7 +639,20 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     // our particle files. If it is still there at start, that crashed the sim,
     // so don't try again unless the user asks.
     const fs::path marker = fs::u8path(dir + "loading.marker");
-    if (fs::exists(marker, ec) && !retry) {
+    // A marker left by another version is from a crash that version had
+    // (v0.8.6 loaded at X-Plane startup, before the aircraft, and crashed).
+    bool ours = false;
+    if (fs::exists(marker, ec)) {
+        std::ifstream in(marker);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        ours = text.find("v" XPP_VERSION " ") != std::string::npos;
+        if (!ours) {
+            in.close();
+            fs::remove(marker, ec);
+            xppLog("Ignoring a crash marker left by another version");
+        }
+    }
+    if (ours && !retry) {
         xppLog("Particle rain NOT loaded: loading it crashed X-Plane last time. Change the particle settings, "
                "then use Plugins > XPParticles > Reload settings to try again");
         return;
@@ -668,7 +682,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     lastInside_ = -1;
 
     // From here until the rain has run a while, a crash is ours (see above).
-    { std::ofstream(marker) << "XPParticles was loading " << dir << gen << "\n"; }
+    { std::ofstream(marker) << "XPParticles v" XPP_VERSION " was loading " << dir << gen << "\n"; }
 
     // The beams: the aircraft's own landing and taxi lights if it has any
     // X-Plane describes, or else the light_* settings.

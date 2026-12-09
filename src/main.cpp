@@ -296,9 +296,19 @@ int drawCallback(XPLMDrawingPhase, int isBefore, void*)
     return 1;
 }
 
+// Loading the particle files while X-Plane itself still starts up (from
+// XPluginEnable, before the aircraft is loaded) crashed it (v0.8.6); once the
+// sim runs, loading is fine. So the particles start after this many frames
+// of the sim running; 0 = started.
+int gStartIn = 0;
+
 // Moves the particle rain with the camera, every frame.
 float particleLoop(float, float, int, void*)
 {
+    if (gStartIn > 0 && --gStartIn == 0) {
+        xppLog("The sim is running: loading the particles");
+        gParticles.start(parentDir(gIniPath), gSettings.p, false);
+    }
     gParticles.update(gSim.update(gSettings.p), gSettings.p);
     // Rain turned to snow or back: the particle files differ, so reload them.
     if (gParticles.restartWanted()) gParticles.start(parentDir(gIniPath), gSettings.p, false);
@@ -308,6 +318,11 @@ float particleLoop(float, float, int, void*)
 // The updater's news, its menu item, and the reload once a new core is in place.
 float updaterLoop(float, float, int, void*)
 {
+    static bool checked = false;
+    if (!checked) {
+        checked = true;
+        if (gSettings.p.update_check != 0) updater::check(gSettings.p.update_check >= 2);
+    }
     const bool reload = updater::poll();
     if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, updater::menuText().c_str(), 0);
     if (reload && gHost) {
@@ -354,8 +369,7 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
         char path[2048] = {0};
         XPLMGetPluginInfo(XPLMGetMyID(), nullptr, path, nullptr, nullptr);
         updater::init(parentDir(gIniPath), parentDir(path));
-        if (gSettings.p.update_check != 0) updater::check(gSettings.p.update_check >= 2);
-        XPLMRegisterFlightLoopCallback(updaterLoop, 0.5f, nullptr);
+        XPLMRegisterFlightLoopCallback(updaterLoop, 15.0f, nullptr); // first: the check, once the sim runs
     }
     return 1;
 }
@@ -391,7 +405,7 @@ PLUGIN_API int XPluginEnable(void)
            !gModernDriver ? "unknown" : (XPLMGetDatai(gModernDriver) ? "Vulkan/Metal" : "OpenGL"));
     XPLMRegisterFlightLoopCallback(drawWatchdog, 5.0f, nullptr);
     gEnabled = true;
-    gParticles.start(parentDir(gIniPath), gSettings.p, false);
+    gStartIn = 120; // not now: see gStartIn
     XPLMRegisterFlightLoopCallback(particleLoop, -1.0f, nullptr);
     applyOverrides();
     XPLMRegisterFlightLoopCallback(overrideLoop, 1.0f, nullptr);
@@ -408,6 +422,7 @@ PLUGIN_API void XPluginDisable(void)
     XPLMUnregisterFlightLoopCallback(particleLoop, nullptr);
     gParticles.stop();
     gEnabled = false;
+    gStartIn = 0;
     XPLMUnregisterFlightLoopCallback(overrideLoop, nullptr);
     XPLMUnregisterFlightLoopCallback(announceDatarefs, nullptr);
     restoreOverrides();
@@ -416,8 +431,9 @@ PLUGIN_API void XPluginDisable(void)
 // A new user aircraft: its lights decide where the beam rain goes.
 PLUGIN_API void XPluginReceiveMessage(XPLMPluginID, int msg, void* param)
 {
-    if (msg == XPLM_MSG_PLANE_LOADED && reinterpret_cast<intptr_t>(param) == 0 && gEnabled)
-        gParticles.start(parentDir(gIniPath), gSettings.p, false);
+    // Also not at once: X-Plane may still be loading (at startup, or the
+    // aircraft's scenery); a few frames later.
+    if (msg == XPLM_MSG_PLANE_LOADED && reinterpret_cast<intptr_t>(param) == 0 && gEnabled) gStartIn = 120;
 }
 
 // Called by the loader before XPluginStart.
