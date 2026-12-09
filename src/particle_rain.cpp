@@ -1098,6 +1098,7 @@ void ParticleRain::update(const FrameState& f, const Params& p)
     }
     const float beamLife = std::max(p.beam_life_s, 0.1f);
     const Fuselage fu = fuselageOf(f, p);
+    const bool beamInside = f.insideView && len(sub(f.camera, f.acfPos)) < std::max(fu.front, fu.back) + 10;
     const Vec3 fwd = scale(f.acfBack, -1);
     const float power[FrameState::kNumBeams] = {p.landing_l_power, p.landing_r_power, p.taxi_power};
     for (size_t i = 0; i < segments_.size(); ++i) {
@@ -1150,8 +1151,11 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         // beam_upright = 1: the box stands straight up (z down) instead of
         // leaning with the wind-blown drops, whose slant made each box a
         // tilted slab and the beam's top a sawtooth; the drops still fall slanted.
+        // In cockpit and cabin views the box leans with the drops' motion
+        // past you, like the main rain, so a hole along z can keep them out
+        // of the fuselage (at speed they came in through the windscreen).
         const Vec3 down = add(f.cameraVel, Vec3{0, -1, 0});
-        const BoxFrame bf = boxFrame(f, p.beam_upright != 0 ? down : u, true, &dir);
+        const BoxFrame bf = boxFrame(f, p.beam_upright != 0 && !beamInside ? down : u, true, &dir);
 
         // On or off at once, like the lamp: no fading with the light's
         // brightness, and switching off removes the drops already falling.
@@ -1175,6 +1179,8 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         v[kNear + 1] = v[kNear + 2] = 0;
         v[kNear + 3] = 0;
         v[kNear + 4] = v[kNear + 5] = 0.5f;
+        // (The fuselage hole, in cockpit and cabin views, is set below, once
+        // the box's place is known.)
         // Same fall as the main rain looks slower in the beams (longer streaks,
         // further away), so beam_speed_scale can speed it up.
         v[kSpeed] = speed * std::max(p.beam_speed_scale, 0.1f);
@@ -1188,6 +1194,25 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         const Vec3 at = add(centre, add(scale(bf.X, jitter(0.4 * segHalf(sg, p, 0))),
                                         add(scale(bf.Y, jitter(0.4 * segHalf(sg, p, 1))),
                                             scale(bf.Z, jitter(0.4 * segHalf(sg, p, 2))))));
+        if (beamInside && v[kNear] > 0) {
+            // No drop starts where its path (along the box's z) would cross
+            // the fuselage: a hole |x| < w, y0 < y < y1 around its outline,
+            // with half a metre to spare; the rest of the box keeps the
+            // same density.
+            const double bx = segHalf(sg, p, 0), by = segHalf(sg, p, 1);
+            const Outline o = outline(f, fu, bf, at);
+            if (o.xmax > -bx && o.xmin < bx && o.ymax > -by && o.ymin < by) {
+                const double w = clampd(std::max(std::fabs(o.xmin), std::fabs(o.xmax)) + 0.5, 0, bx);
+                const double y0 = clampd(o.ymin - 0.5, -by, by), y1 = clampd(o.ymax + 0.5, y0, by);
+                const double rho = 2.0 * v[kNear] / (4.0 * bx * by); // per unit of the box's x-y area
+                v[kNear] = static_cast<float>(rho * (bx - w) * 2 * by);
+                v[kNear + 1] = static_cast<float>(rho * 2 * w * (y0 + by));
+                v[kNear + 2] = static_cast<float>(rho * 2 * w * (by - y1));
+                v[kNear + 3] = static_cast<float>(w / bx);
+                v[kNear + 4] = static_cast<float>((y0 + by) / (2 * by));
+                v[kNear + 5] = static_cast<float>((y1 + by) / (2 * by));
+            }
+        }
         place(beams_[i], at, bf.psi, bf.theta, bf.phi);
     }
 
