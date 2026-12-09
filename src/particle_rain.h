@@ -89,6 +89,8 @@ private:
     std::vector<int> lightOn_, steady_;
     std::vector<float> lastRatio_;
     std::vector<long> lightFrame_;
+    std::vector<int> onFrames_; // frames each beam's light has been on (0 = off)
+    double lastTime_ = -1, frameDt_ = 1.0 / 30;
     long frame_ = 0;
     bool lightIsOn(size_t beam, float ratio);
     double mainDensity_ = 0; // near-layer particles per m^3 in full rain

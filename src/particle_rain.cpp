@@ -2,6 +2,7 @@
 
 #include "log.h"
 
+#include "XPLMProcessing.h"
 #include "XPLMUtilities.h"
 
 #include <algorithm>
@@ -899,6 +900,7 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
         steady_.assign(beamDefs_.size(), 0);
         lastRatio_.assign(beamDefs_.size(), 0.0f);
         lightFrame_.assign(beamDefs_.size(), -1);
+        onFrames_.assign(beamDefs_.size(), 0);
     }
     if (beam >= lightOn_.size()) return ratio > kLightOn;
     if (lightFrame_[beam] == frame_) return lightOn_[beam] == 1;
@@ -919,12 +921,18 @@ bool ParticleRain::lightIsOn(size_t beam, float ratio)
     } else if (on < 0 || ++steady_[beam] > 20) {
         on = 1;
     }
+    onFrames_[beam] = on == 1 ? onFrames_[beam] + 1 : 0;
     return on == 1;
 }
 
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
     ++frame_;
+    {
+        const double now = XPLMGetElapsedTime();
+        if (lastTime_ >= 0) frameDt_ = clampd(now - lastTime_, 1.0 / 240, 0.25);
+        lastTime_ = now;
+    }
     if (p.beam_rain != 0) AircraftLights::watch();
     if (!main_.inst) return;
     const float life = std::max(p.particle_life_s, 0.1f);
@@ -995,7 +1003,13 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         float* v = beams_[i].values.data();
         const double count = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
-        v[kNear] = strength > 0.01f ? static_cast<float>(0.5 * precip * count / beamLife) : 0.0f;
+        double rate = 0.5 * precip * count / beamLife; // per half of the box
+        // Just switched on: the beam's full load of drops in the first two
+        // frames, so it is full at once rather than filling over a drop's life.
+        const size_t b = static_cast<size_t>(sg.beam);
+        if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
+            rate = std::max(rate, std::min(0.25 * precip * count / frameDt_, 90000.0));
+        v[kNear] = strength > 0.01f ? static_cast<float>(rate) : 0.0f;
         v[kNear + 1] = v[kNear + 2] = 0;
         v[kNear + 3] = 0;
         v[kNear + 4] = v[kNear + 5] = 0.5f;
