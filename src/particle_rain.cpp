@@ -26,6 +26,7 @@ namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
+const double kBeamBoostMax = 6; // beam drops at most this many times brighter, to make up for thinning
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kMaxBeams = 10;
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
@@ -446,7 +447,10 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
     const double count = mainDensity_ * vol * std::max(p.beam_density, 0.0f) * seg.thin;
     // Lit only by the aircraft light: no sky light, glows by itself, light-coloured.
     // Full opacity from birth: when the light comes on, the beam fills at once.
-    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length, p.beam_alpha, 0.0, 1.0,
+    // Opacity written kBeamBoostMax times beam_alpha, and the alpha dataref
+    // divided by it: room for the boost (a slot only reaches 1).
+    const Layer L = {"beam", maxFor(count), p.particle_width_m, p.beam_streak_length,
+                     std::min(static_cast<double>(p.beam_alpha) * kBeamBoostMax, 1.0), 0.0, 1.0,
                      {p.light_color_r, p.light_color_g, p.light_color_b}, additive, false};
     // The main rain's emitter layout (one emitter alone crashed X-Plane 12.4.4
     // as soon as it ran, v0.5.0/0.5.1), with no hole: the left and right
@@ -621,7 +625,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 a += 2 * h;
                 // A square as large as the round cone's cross-section in the middle.
                 const double r = clampd(0.886 * t * d, 0.3, kBeamMaxHalf);
-                Segment sg = {static_cast<int>(b), d, h, r, 1.0};
+                Segment sg = {static_cast<int>(b), d, h, r, 1.0, k, 1.0};
                 const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
                 if (full > kBeamCap) sg.thin = kBeamCap / full;
                 segments_.push_back(sg);
@@ -643,6 +647,16 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 if (sg.thin < 1 || capped <= 0) sg.thin *= capped > 0 ? k : kBeamTotal / total;
             total = 0;
             for (const Segment& sg : segments_) total += drops(sg);
+        }
+        // A wide beam's boxes are bigger, so the drop cap thins them more and
+        // the beam looked fainter than a narrow one (the 777's taxi and
+        // turnoff lights, invisible). Make up for it with brighter drops: as
+        // bright, box for box, as the least thinned beam at the same place.
+        for (Segment& sg : segments_) {
+            double best = sg.thin;
+            for (const Segment& o : segments_)
+                if (o.index == sg.index) best = std::max(best, o.thin);
+            sg.boost = clampd(best / std::max(sg.thin, 1e-6), 1, kBeamBoostMax);
         }
         xppLog("Beam rain: %d beam(s) in %d boxes, up to %.0f drops", static_cast<int>(beamDefs_.size()),
                static_cast<int>(segments_.size()), std::min(total, kBeamTotal));
@@ -1028,9 +1042,9 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         } else {
             // Brighter lamps light the rain more: candela from the OBJ (airliner
             // landing lights ~765000), else a guess by kind. Fourth root and
-            // at least half: the square root left the 777's taxi (85000 cd,
+            // at least 0.8: the square root left the 777's taxi (85000 cd,
             // 0.33) and turnoff lights (12000 cd, 0.15) all but invisible.
-            const float k = D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.5, 1.0))
+            const float k = D.cd > 0 ? static_cast<float>(clampd(std::pow(D.cd / 765000.0, 0.25), 0.8, 1.0))
                                      : (D.taxi ? 0.6f : 1.0f);
             const float r = AircraftLights::ratio(D);
             strength = (lightIsOn(sg.beam, r) ? 1.0f : 0.0f) * k;
@@ -1088,7 +1102,8 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         v[kSpeed] = speed * std::max(p.beam_speed_scale, 0.1f);
         // Dimmer right at the lamp, brightest some way out, fading far away;
         // scaled so the brightest point is full strength (beam_alpha).
-        v[kAlpha] = static_cast<float>(strength * glow(sg.d, p) / glowPeak);
+        const double room = std::min(static_cast<double>(p.beam_alpha) * kBeamBoostMax, 1.0) / std::max(p.beam_alpha, 1e-6f);
+        v[kAlpha] = static_cast<float>(clampd(strength * glow(sg.d, p) / glowPeak * sg.boost / room, 0, 1));
         setAim(v, bf, u);
         // A random shift every frame, as for the main rain (no lines of drops),
         // which also softens the edges between boxes.

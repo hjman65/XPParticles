@@ -59,6 +59,8 @@ private:
         int beam = 0;
         double d = 0, h = 0, r = 0;
         double thin = 1; // share of the full density, so big far boxes hold at most kBeamCap drops
+        int index = 0;    // which box along its beam (0 = nearest the lamp)
+        double boost = 1; // brighter drops where a wide beam's box was thinned more than the narrowest beam's
     };
 
     static void show(System& s, bool on);
