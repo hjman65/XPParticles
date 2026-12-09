@@ -601,6 +601,7 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     // beam_start_m to beam_length_m from the lamp, longer further out.
     segments_.clear();
     beamOn_.clear();
+    lightOn_.clear();
     {
         const double s0 = std::max(p.beam_start_m, 0.5f);
         const double s1 = std::max(static_cast<double>(p.beam_length_m), s0 + 1);
@@ -886,8 +887,44 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     place(main_, origin, b.psi, b.theta, b.phi);
 }
 
+// X-Plane fades a light's brightness up and down when it is switched. The
+// rain switches at once: on as soon as the brightness rises, off as soon as
+// it falls; a light that holds steady (a dimmed lamp) counts as on after a
+// moment. Called once per segment, but only the beam's first segment of a
+// frame updates the state (segments of one beam follow each other).
+bool ParticleRain::lightIsOn(size_t beam, float ratio)
+{
+    if (lightOn_.size() != beamDefs_.size()) {
+        lightOn_.assign(beamDefs_.size(), -1);
+        steady_.assign(beamDefs_.size(), 0);
+        lastRatio_.assign(beamDefs_.size(), 0.0f);
+        lightFrame_.assign(beamDefs_.size(), -1);
+    }
+    if (beam >= lightOn_.size()) return ratio > kLightOn;
+    if (lightFrame_[beam] == frame_) return lightOn_[beam] == 1;
+    lightFrame_[beam] = frame_;
+    const float last = lastRatio_[beam];
+    lastRatio_[beam] = ratio;
+    const float step = 0.003f;
+    int& on = lightOn_[beam];
+    if (ratio <= kLightOn) {
+        on = 0;
+        steady_[beam] = 0;
+    } else if (ratio < last - step) {
+        on = 0;
+        steady_[beam] = 0;
+    } else if (ratio > last + step) {
+        on = 1;
+        steady_[beam] = 0;
+    } else if (on < 0 || ++steady_[beam] > 20) {
+        on = 1;
+    }
+    return on == 1;
+}
+
 void ParticleRain::update(const FrameState& f, const Params& p)
 {
+    ++frame_;
     if (!main_.inst) return;
     const float life = std::max(p.particle_life_s, 0.1f);
     const float precip = p.enabled != 0 ? f.precip : 0.0f;
@@ -930,13 +967,13 @@ void ParticleRain::update(const FrameState& f, const Params& p)
         double shift = 0;
         if (fallback_) {
             const int k = std::min(sg.beam, FrameState::kNumBeams - 1);
-            strength = (f.beams[k].ratio > kLightOn ? 1.0f : 0.0f) * std::sqrt(std::min(power[k] / 300000.0f, 1.0f));
+            strength = (lightIsOn(sg.beam, f.beams[k].ratio) ? 1.0f : 0.0f) * std::sqrt(std::min(power[k] / 300000.0f, 1.0f));
             // The settings' lamps sit near the reference point: start the rain
             // at the nose, so it is over the lit ground rather than beside the fuselage.
             const double lampAhead = dot(sub(lamp, f.acfPos), fwd);
             shift = std::max(0.0, fu.front - lampAhead) / std::max(dot(dir, fwd), 0.5);
         } else {
-            strength = (AircraftLights::ratio(D) > kLightOn ? 1.0f : 0.0f) * (D.taxi ? 0.6f : 1.0f);
+            strength = (lightIsOn(sg.beam, AircraftLights::ratio(D)) ? 1.0f : 0.0f) * (D.taxi ? 0.6f : 1.0f);
         }
         strength *= 1.0f - 0.85f * f.daylight;
         const Vec3 centre = add(lamp, scale(dir, sg.d + shift));
