@@ -39,6 +39,7 @@ const std::map<std::string, std::vector<std::string>>& lightDefs()
     static bool read = false;
     if (read) return defs;
     read = true;
+    xppLog("Looking for X-Plane's light definitions");
     char sys[2048] = {0};
     XPLMGetSystemPath(sys);
     std::error_code ec;
@@ -65,7 +66,7 @@ const std::map<std::string, std::vector<std::string>>& lightDefs()
         }
         files += any;
     }
-    xppLog("Light definitions: %d named lights with parameters, from %d file(s)", static_cast<int>(defs.size()),
+    xppLog("Light definitions found: %d named lights with parameters, from %d file(s)", static_cast<int>(defs.size()),
            files);
     return defs;
 }
@@ -212,6 +213,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
     scannedMax_ = maxBeams;
     beams_.clear();
     if (!path[0]) return beams_;
+    xppLog("Reading the aircraft's lights from %s", path);
 
     // The .acf: the default CG (from the reference point, ft) and the objects
     // with their offsets (ft).
@@ -263,6 +265,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams)
         if (!fs::exists(p, ec)) p = dir / fs::u8path(o.second);
         if (!fs::exists(p, ec)) continue;
         ++objs;
+        xppLog("  reading %s", o.second.c_str());
         readObj(p, objOff[o.first], cg, found, lines);
     }
 

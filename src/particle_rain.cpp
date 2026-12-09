@@ -26,6 +26,7 @@ const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16
 const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kBeamSegments = 5;    // boxes along each beam
+const double kBeamTotal = 40000; // most drops in all beams together (v0.5.0, with ~90000, crashed X-Plane once drawing)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
@@ -522,13 +523,27 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
     mainDensity_ = std::max(p.particle_count, 0.0f) / std::pow(2 * nearBox, 3.0);
     lastInside_ = -1;
 
+    // From here until the rain has run a while, a crash is ours (see above).
+    { std::ofstream(marker) << "XPParticles was loading " << dir << gen << "\n"; }
+
     // The beams: the aircraft's own landing and taxi lights if it has any
     // X-Plane describes, or else the light_* settings.
     beamDefs_.clear();
     fallback_ = false;
     if (p.beam_rain != 0) {
         const int maxBeams = kMaxSegments / kBeamSegments;
-        if (p.beam_from_aircraft != 0) beamDefs_ = acfLights_.scan(maxBeams);
+        if (p.beam_from_aircraft != 0) {
+            // An exception must never reach X-Plane: that crashes it.
+            try {
+                beamDefs_ = acfLights_.scan(maxBeams);
+            } catch (const std::exception& e) {
+                xppLog("Could not read the aircraft's lights (%s)", e.what());
+                beamDefs_.clear();
+            } catch (...) {
+                xppLog("Could not read the aircraft's lights");
+                beamDefs_.clear();
+            }
+        }
         if (beamDefs_.empty()) {
             fallback_ = true;
             const float x[] = {p.landing_l_x, p.landing_r_x, p.taxi_x}, y[] = {p.landing_l_y, p.landing_r_y, p.taxi_y},
@@ -568,9 +583,15 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 segments_.push_back({static_cast<int>(b), d, h, r, full > kBeamCap ? kBeamCap / full : 1.0});
             }
         }
+        double total = 0;
+        for (const Segment& sg : segments_)
+            total += mainDensity_ * 8 * sg.r * sg.r * sg.h * std::max(p.beam_density, 0.0f) * sg.thin;
+        if (total > kBeamTotal)
+            for (Segment& sg : segments_) sg.thin *= kBeamTotal / total;
+        xppLog("Beam rain: %d beam(s) in %d boxes, up to %.0f drops", static_cast<int>(beamDefs_.size()),
+               static_cast<int>(segments_.size()), std::min(total, kBeamTotal));
     }
 
-    { std::ofstream(marker) << "XPParticles was loading " << dir << gen << "\n"; }
     marker_ = marker.u8string();
     framesSinceLoad_ = 0;
 
