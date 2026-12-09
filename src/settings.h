@@ -58,7 +58,10 @@
     X(beam_taxi_rise_m, 45.0f, "Like beam_rise_m, for the taxi and runway turnoff lights (m)") \
     X(beam_rise_m, 35.0f, "Beam rain is dimmer at the lamp and brightens outward, half way up at this distance (m)") \
     X(beam_falloff_m, 80.0f, "Beam rain is half as bright this far along the beam (m)")       \
-    X(streak_align, 0.25f, "Tilts streaks along the flight path: 0 = vertical, higher = more radial")  \
+    X(streak_align, 0.25f, "Tilts streaks along the flight path when slow: 0 = vertical, higher = more radial")  \
+    X(streak_align_fast, 0.8f, "Same at streak_fast_mps and faster: the rain comes at you")  \
+    X(streak_fast_mps, 60.0f, "Speed (m/s) at which streak_align_fast is reached (60 m/s = 117 kt)")  \
+    X(wind_scale, 1.0f, "How much the sim's wind blows the rain (1 = real slant, 0 = none)")  \
     X(brightness, 1.0f, "Overall brightness multiplier for all particles (1 = physically based)")      \
     X(ambient_gain, 1.0f, "Multiplier on how visible precipitation is from daylight/sky light")        \
     X(light_gain, 1.0f, "Multiplier on how strongly landing/taxi lights light up precipitation")       \

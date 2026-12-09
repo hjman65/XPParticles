@@ -1095,10 +1095,31 @@ void ParticleRain::update(const FrameState& f, const Params& p)
 
     // Particle velocity in the world: falling and drifting with the wind,
     // plus a share of the camera's reverse velocity so that streaks line up
-    // with the flight path (radiating from ahead) rather than vertical.
-    const double k = std::max(p.streak_align, 0.0f);
-    const Vec3 u = {f.wind.x - k * f.cameraVel.x, f.wind.y - f.fallSpeed - k * f.cameraVel.y,
-                    f.wind.z - k * f.cameraVel.z};
+    // with the flight path (radiating from ahead) rather than vertical. The
+    // share grows with speed, from streak_align when slow to
+    // streak_align_fast at streak_fast_mps: at speed the rain comes at you.
+    const double camSpeed = len(f.cameraVel);
+    const double ramp = clampd((camSpeed - 5.0) / std::max(p.streak_fast_mps - 5.0, 1.0), 0, 1);
+    const double k = std::max(p.streak_align, 0.0f) +
+                     (std::max(p.streak_align_fast, 0.0f) - std::max(p.streak_align, 0.0f)) * ramp * ramp * (3 - 2 * ramp);
+    // Our drops fall faster than real ones (rain_fall_mps against ~9 m/s),
+    // so the wind is scaled alike to keep the real slant; snow as it is.
+    const double windK = std::max(p.wind_scale, 0.0f) *
+                         (1.0 + (std::max(p.rain_fall_mps, 1.0f) / 9.0 - 1.0) * (1.0 - f.snowMix));
+    const Vec3 u = {windK * f.wind.x - k * f.cameraVel.x, windK * f.wind.y - f.fallSpeed - k * f.cameraVel.y,
+                    windK * f.wind.z - k * f.cameraVel.z};
+    {
+        // Log the wind as it changes (every 2 m/s or 20 degrees), to check it is read.
+        const double ws = std::hypot(f.wind.x, f.wind.z);
+        const double from = std::fmod(std::atan2(f.wind.x, -f.wind.z) * kRadToDeg + 180.0 + 360.0, 360.0);
+        const double dFrom = std::fabs(std::remainder(from - loggedWindFrom_, 360.0));
+        if (loggedWind_ < 0 || std::fabs(ws - loggedWind_) > 2.0 || (ws > 1.0 && dFrom > 20.0)) {
+            loggedWind_ = ws;
+            loggedWindFrom_ = from;
+            xppLog("Wind at the aircraft: %.1f m/s (%.0f kt) from %03.0f deg; rain leans %.0f deg from vertical",
+                   ws, ws * 1.94384, from, std::atan2(windK * ws, std::max(f.fallSpeed, 0.1f)) * kRadToDeg);
+        }
+    }
     const float speed = static_cast<float>(len(u));
 
     // --- Main rain: lit by the sky; at night only particle_night_visibility
