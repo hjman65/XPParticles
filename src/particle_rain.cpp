@@ -25,11 +25,11 @@ namespace fs = std::filesystem;
 namespace {
 
 const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16384
-const double kBeamCap = 3000;   // most drops in one light beam segment (frame rate)
+const double kBeamCap = 5000;   // most drops in one light beam segment (frame rate; 3000 until v0.6.7)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kMaxBeams = 10;
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
-const double kBeamTotal = 40000; // most drops in all beams together (v0.5.0, with ~90000, crashed X-Plane once drawing)
+const double kBeamTotal = 60000; // most drops in all beams together (40000 until v0.6.7; the v0.5.x crashes were the boxes' orientation, not the count)
 
 // Datarefs of the main system, in registration order. Per layer (from kNear
 // or kFar): side rate, below rate, above rate, hole w, y0, y1.
@@ -633,6 +633,28 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
                 segments_.push_back(sg);
             }
         }
+        // Taxi and turnoff lights: as many drops per cubic metre as the
+        // landing lights' box at the same place, before the budget (their boxes are bigger, so
+        // the cap thinned them more and they were invisible, v0.6.4), times
+        // beam_taxi_brightness. Dimmer by fewer drops, not fainter ones:
+        // drops much fainter than the landing lights' vanished (v0.6.6). Before
+        // the budget, so the landing lights get what these no longer use.
+        {
+            std::vector<double> ref;
+            for (const Segment& sg : segments_)
+                if (!beamDefs_[sg.beam].taxi) {
+                    if (static_cast<int>(ref.size()) <= sg.index) ref.resize(sg.index + 1, 0.0);
+                    ref[sg.index] = std::max(ref[sg.index], sg.thin);
+                }
+            const double share = clampd(p.beam_taxi_brightness, 0, 1);
+            for (Segment& sg : segments_) {
+                if (!beamDefs_[sg.beam].taxi) continue;
+                const double r = sg.index < static_cast<int>(ref.size()) && ref[sg.index] > 0 ? ref[sg.index] : sg.thin;
+                const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
+                // At most twice the usual cap in one box.
+                sg.thin = std::min({r, 2 * kBeamCap / std::max(full, 1.0), 1.0}) * share;
+            }
+        }
         // Over the budget: thin the big far boxes (already capped), not the
         // near ones, so the rain close to the lights keeps its density.
         auto drops = [&](const Segment& sg) {
@@ -650,29 +672,6 @@ void ParticleRain::start(const std::string& pluginDir, const Params& p, bool ret
             total = 0;
             for (const Segment& sg : segments_) total += drops(sg);
         }
-        // Taxi and turnoff lights: as many drops per cubic metre as the
-        // landing lights' box at the same place, after the budget (their boxes are bigger, so
-        // the cap thinned them more and they were invisible, v0.6.4), times
-        // beam_taxi_brightness. Dimmer by fewer drops, not fainter ones:
-        // drops much fainter than the landing lights' vanished (v0.6.6).
-        {
-            std::vector<double> ref;
-            for (const Segment& sg : segments_)
-                if (!beamDefs_[sg.beam].taxi) {
-                    if (static_cast<int>(ref.size()) <= sg.index) ref.resize(sg.index + 1, 0.0);
-                    ref[sg.index] = std::max(ref[sg.index], sg.thin);
-                }
-            const double share = clampd(p.beam_taxi_brightness, 0, 1);
-            for (Segment& sg : segments_) {
-                if (!beamDefs_[sg.beam].taxi) continue;
-                const double r = sg.index < static_cast<int>(ref.size()) && ref[sg.index] > 0 ? ref[sg.index] : sg.thin;
-                const double full = mainDensity_ * segVolume(sg, p) * std::max(p.beam_density, 0.0f);
-                // At most twice the usual cap in one box.
-                sg.thin = std::min({r, 2 * kBeamCap / std::max(full, 1.0), 1.0}) * share;
-            }
-        }
-        total = 0;
-        for (const Segment& sg : segments_) total += drops(sg);
         xppLog("Beam rain: %d beam(s) in %d boxes, up to %.0f drops", static_cast<int>(beamDefs_.size()),
                static_cast<int>(segments_.size()), std::min(total, kBeamTotal));
     }
