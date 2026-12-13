@@ -9,10 +9,12 @@
 #include <cctype>
 #include <cmath>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -24,6 +26,8 @@ namespace {
 
 const double kPi = 3.14159265358979323846;
 const double kMaxAimDeg = 50; // landing, taxi and turnoff lights aim at most this far off the nose
+
+double clampUnit(double v) { return std::min(std::max(v, 0.0), 1.0); }
 
 std::string lower(std::string s)
 {
@@ -253,17 +257,23 @@ struct Grid {
     static constexpr double kX0 = -50, kZ0 = -60;  // covers x -50..50 m, z -60..60 m from the CG
     static constexpr int kNx = 200, kNz = 480;
     std::vector<float> minY = std::vector<float>(static_cast<size_t>(kNx * kNz), kEmpty);
+    std::vector<float> maxY = std::vector<float>(static_cast<size_t>(kNx * kNz), -kEmpty); // the top surface
     double lowest = 1e9; // the lowest point of all (the wheels)
     long tris = 0;
     static constexpr float kEmpty = 1e30f;
 
     bool has(int i, int k) const { return minY[static_cast<size_t>(i * kNz + k)] < kEmpty; }
     float y(int i, int k) const { return minY[static_cast<size_t>(i * kNz + k)]; }
+    float top(int i, int k) const { return maxY[static_cast<size_t>(i * kNz + k)]; }
+    static int col(double x) { return static_cast<int>(std::floor((x - kX0) / kCx)); }
+    static int row(double z) { return static_cast<int>(std::floor((z - kZ0) / kCz)); }
     void mark(int i, int k, double y)
     {
         if (i < 0 || i >= kNx || k < 0 || k >= kNz) return;
         float& c = minY[static_cast<size_t>(i * kNz + k)];
         c = std::min(c, static_cast<float>(y));
+        float& t = maxY[static_cast<size_t>(i * kNz + k)];
+        t = std::max(t, static_cast<float>(y));
     }
     void point(const Vec3& p)
     {
@@ -295,6 +305,42 @@ struct Grid {
                 if (u < 0 || v < 0 || w < 0) continue;
                 mark(i, k, u * a.y + v * b.y + w * c.y);
             }
+    }
+};
+
+// One aircraft object's part of the snow shell, as read: its animation
+// blocks in order (copied line for line, so the shell moves with the
+// model), with the upward-facing triangles where the model draws them.
+struct ShellItem {
+    int kind;         // 0 = an ANIM line, 1 = a nested ANIM_begin block, 2 = triangles
+    std::string line; // kind 0
+    int child = -1;   // kind 1: the block's node
+    int group = -1;   // kind 2: the triangles' group
+};
+struct ShellNode {
+    std::vector<ShellItem> items;
+};
+struct ShellTri {
+    int v[3];         // vertices in the object's pool
+    int group;
+    Vec3 centre;      // as drawn now, aircraft frame from the CG (m)
+    float ny, nz;     // the face's normal as drawn now: up and aft components
+    float area;
+};
+struct ShellObj {
+    Vec3 offset; // the object's origin from the CG
+    std::vector<ShellNode> nodes = std::vector<ShellNode>(1); // node 0: the whole object
+    std::vector<int> stack = {0};
+    std::vector<ShellTri> tris;
+    int groups = 0;
+    std::vector<float> vt; // the object's vertex pool: x y z nx ny nz each
+    int lod = 0;           // ATTR_LODs seen: only the first (most detailed) is used
+    // The triangle group to add to: the open block's last item, if that is triangles.
+    int group()
+    {
+        ShellNode& n = nodes[stack.back()];
+        if (n.items.empty() || n.items.back().kind != 2) n.items.push_back({2, "", -1, groups++});
+        return n.items.back().group;
     }
 };
 
@@ -433,9 +479,10 @@ std::vector<DripEdge> findDrips(const Grid& g, double& fuselageHalfWidth)
 }
 
 // Reads an OBJ's lights and, if geo is given, its triangles (as drawn now:
-// animated, hidden parts left out), relative to the CG.
+// animated, hidden parts left out), relative to the CG; if shell is given,
+// also its animation blocks and upward-facing triangles for the snow shell.
 void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out,
-             std::vector<Found>& generic, int& lines, Grid* geo)
+             std::vector<Found>& generic, int& lines, Grid* geo, ShellObj* shell)
 {
     std::ifstream in(file);
     if (!in) return;
@@ -465,11 +512,13 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
     };
     // The geometry: the vertex and index pools, then TRIS commands that draw
     // from them (parsed by hand: big models have millions of these lines).
-    std::vector<float> vt;
+    // Vertices: x y z nx ny nz each (the shell keeps the pool to write from).
+    std::vector<float> localVt;
+    std::vector<float>& vt = shell ? shell->vt : localVt;
     std::vector<int> idx;
     auto word = [](const char* s, const char* w) {
         const size_t n = std::strlen(w);
-        return std::strncmp(s, w, n) == 0 && (s[n] == ' ' || s[n] == '\t');
+        return std::strncmp(s, w, n) == 0 && (s[n] == ' ' || s[n] == '\t' || s[n] == '\0' || s[n] == '\r');
     };
     while (std::getline(in, line)) {
         if (geo) {
@@ -477,8 +526,25 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             while (*s == ' ' || *s == '\t') ++s;
             if (word(s, "VT")) {
                 char* e = const_cast<char*>(s + 2);
-                for (int j = 0; j < 3; ++j) vt.push_back(static_cast<float>(std::strtod(e, &e)));
+                for (int j = 0; j < 6; ++j) vt.push_back(static_cast<float>(std::strtod(e, &e)));
                 continue;
+            }
+            if (shell && s[0] == 'A') {
+                // The animation blocks, mirrored for the shell.
+                if (word(s, "ANIM_begin")) {
+                    shell->nodes.emplace_back();
+                    const int n = static_cast<int>(shell->nodes.size()) - 1;
+                    shell->nodes[shell->stack.back()].items.push_back({1, "", n, -1});
+                    shell->stack.push_back(n);
+                } else if (word(s, "ANIM_end")) {
+                    if (shell->stack.size() > 1) shell->stack.pop_back();
+                } else if (std::strncmp(s, "ANIM_", 5) == 0) {
+                    std::string l = s;
+                    while (!l.empty() && (l.back() == '\r' || l.back() == ' ' || l.back() == '\t')) l.pop_back();
+                    shell->nodes[shell->stack.back()].items.push_back({0, l, -1, -1});
+                } else if (word(s, "ATTR_LOD")) {
+                    ++shell->lod;
+                }
             }
             if (word(s, "IDX10") || word(s, "IDX")) {
                 char* e = const_cast<char*>(s + (s[3] == '1' ? 5 : 3));
@@ -496,14 +562,42 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
                 if (off < 0 || count <= 0 || off + count > static_cast<long>(idx.size()) || !shownNow(anims)) continue;
                 const Xf& x = xf.back();
                 auto vertex = [&](int n) {
-                    if (n < 0 || static_cast<size_t>(3 * n + 2) >= vt.size()) return Vec3{0, 1e9, 0};
-                    const Vec3 p = x.point({vt[3 * n], vt[3 * n + 1], vt[3 * n + 2]});
+                    if (n < 0 || static_cast<size_t>(6 * n + 5) >= vt.size()) return Vec3{0, 1e9, 0};
+                    const Vec3 p = x.point({vt[6 * n], vt[6 * n + 1], vt[6 * n + 2]});
                     return Vec3{p.x + offset.x - cg.x, p.y + offset.y - cg.y, p.z + offset.z - cg.z};
                 };
+                const bool forShell = shell && shell->lod <= 1;
+                const int group = forShell ? shell->group() : -1;
                 for (long j = off; j + 2 < off + count; j += 3) {
                     const Vec3 a = vertex(idx[j]), b = vertex(idx[j + 1]), c = vertex(idx[j + 2]);
                     if (a.y > 1e8 || b.y > 1e8 || c.y > 1e8) continue;
                     geo->triangle(a, b, c);
+                    if (!forShell) continue;
+                    // The face as drawn now: facing up (by the model's own
+                    // normals; the winding only if it has none), not tiny.
+                    const Vec3 e1 = {b.x - a.x, b.y - a.y, b.z - a.z}, e2 = {c.x - a.x, c.y - a.y, c.z - a.z};
+                    Vec3 n = {e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x};
+                    const double twice = lenv(n);
+                    if (twice < 4e-4) continue; // under 2 cm2
+                    n = {n.x / twice, n.y / twice, n.z / twice};
+                    Vec3 vn = {0, 0, 0};
+                    for (int q = 0; q < 3; ++q) {
+                        const int vi = idx[j + q];
+                        vn = {vn.x + vt[6 * vi + 3], vn.y + vt[6 * vi + 4], vn.z + vt[6 * vi + 5]};
+                    }
+                    vn = x.dir(vn);
+                    if (lenv(vn) > 0.1 && dotv(vn, n) < 0) n = {-n.x, -n.y, -n.z};
+                    if (n.y < 0.2) continue; // (the exact limit is applied later)
+                    ShellTri t;
+                    t.v[0] = idx[j];
+                    t.v[1] = idx[j + 1];
+                    t.v[2] = idx[j + 2];
+                    t.group = group;
+                    t.centre = {(a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3};
+                    t.ny = static_cast<float>(n.y);
+                    t.nz = static_cast<float>(n.z);
+                    t.area = static_cast<float>(0.5 * twice);
+                    shell->tris.push_back(t);
                 }
                 continue;
             }
@@ -661,6 +755,161 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
     }
 }
 
+// ------------------------------------------------------------- snow shell
+
+const int kShellFormat = 1;  // change when the shell files change, so old ones aren't reused
+const int kShellBuckets = 8; // coverage steps
+
+// Smooth value noise, about 1.5 m across: where snow lies first.
+double hash3(int x, int y, int z)
+{
+    uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^
+                 static_cast<uint32_t>(z) * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return (h & 0xffffffu) / static_cast<double>(0xffffffu);
+}
+double noise3(const Vec3& p)
+{
+    const double x = p.x / 1.5, y = p.y / 1.5, z = p.z / 1.5;
+    const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y)),
+              iz = static_cast<int>(std::floor(z));
+    auto s = [](double t) { return t * t * (3 - 2 * t); };
+    const double fx = s(x - ix), fy = s(y - iy), fz = s(z - iz);
+    double r = 0;
+    for (int c = 0; c < 8; ++c) {
+        const int dx = c & 1, dy = (c >> 1) & 1, dz = (c >> 2) & 1;
+        r += hash3(ix + dx, iy + dy, iz + dz) * (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+    }
+    return r;
+}
+
+// Which of an object's candidate faces get snow: facing up enough, open to
+// the sky (nothing of the aircraft above them: leaves out the cabin and
+// cockpit inside), and not too small (minArea).
+bool shellKeeps(const ShellTri& t, const Grid& g, double minUp, double minArea)
+{
+    if (t.ny < minUp || t.area < minArea) return false;
+    const int i = Grid::col(t.centre.x), k = Grid::row(t.centre.z);
+    if (i < 0 || i >= Grid::kNx || k < 0 || k >= Grid::kNz) return false;
+    // A sloping face's middle lies below the top of its cell.
+    const double slope = std::sqrt(std::max(0.0, 1.0 - t.ny * t.ny)) / std::max(static_cast<double>(t.ny), 0.2);
+    return t.centre.y >= g.top(i, k) - (0.12 + 0.5 * slope);
+}
+
+// Writes one object's shell OBJ: its kept faces, lifted thick along their
+// normals, inside the object's own animation blocks; each face shows once
+// the coverage dataref reaches its threshold (flat tops first, patchy by
+// the noise). Faces at the front facing forward (the nose and windscreen)
+// are hidden in cockpit and cabin views (inside dataref). Returns the faces written.
+long writeShellObj(const ShellObj& so, const Grid& g, const ShellOptions& o, double minArea, double frontZ,
+                   double frontLen, double halfWidth, const fs::path& path)
+{
+    std::vector<std::vector<std::pair<int, int>>> byGroup(static_cast<size_t>(so.groups)); // (tri, bucket*2+hide)
+    long kept = 0;
+    for (size_t i = 0; i < so.tris.size(); ++i) {
+        const ShellTri& t = so.tris[i];
+        if (t.group < 0 || !shellKeeps(t, g, o.minUp, minArea)) continue;
+        const double steep = clampUnit((1.0 - t.ny) / std::max(1.0 - o.minUp, 0.05));
+        const double th = std::min(std::max(0.04 + 0.5 * steep + 0.4 * (noise3(t.centre) - 0.5) + 0.2 * steep * steep, 0.02), 0.97);
+        const int bucket = std::min(kShellBuckets - 1, static_cast<int>(th * kShellBuckets));
+        const bool hide = t.nz < -0.2 && t.centre.z < frontZ + 0.25 * frontLen && std::fabs(t.centre.x) < halfWidth + 0.5;
+        byGroup[static_cast<size_t>(t.group)].push_back({static_cast<int>(i), bucket * 2 + (hide ? 1 : 0)});
+        ++kept;
+    }
+    if (kept == 0) return 0;
+
+    // Which blocks hold kept faces (children come after their parents).
+    std::vector<char> has(so.nodes.size(), 0);
+    for (size_t n = so.nodes.size(); n-- > 0;)
+        for (const ShellItem& it : so.nodes[n].items)
+            if ((it.kind == 1 && has[static_cast<size_t>(it.child)]) ||
+                (it.kind == 2 && !byGroup[static_cast<size_t>(it.group)].empty()))
+                has[n] = 1;
+
+    std::vector<int> remap(so.vt.size() / 6, -1);
+    std::vector<float> vt;
+    std::vector<int> idx;
+    std::ostringstream cmds;
+    cmds.setf(std::ios::fixed);
+    cmds.precision(4);
+    auto vertex = [&](int v) {
+        if (remap[static_cast<size_t>(v)] >= 0) return remap[static_cast<size_t>(v)];
+        const float* s = &so.vt[static_cast<size_t>(6 * v)];
+        double nx = s[3], ny = s[4], nz = s[5];
+        const double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 0.1) {
+            nx = 0;
+            ny = 1;
+            nz = 0;
+        } else {
+            nx /= nl;
+            ny /= nl;
+            nz /= nl;
+        }
+        const float out[8] = {static_cast<float>(s[0] + nx * o.thick), static_cast<float>(s[1] + ny * o.thick),
+                              static_cast<float>(s[2] + nz * o.thick), static_cast<float>(nx), static_cast<float>(ny),
+                              static_cast<float>(nz), static_cast<float>((s[0] + so.offset.x) * 0.5),
+                              static_cast<float>((s[2] + so.offset.z) * 0.5)};
+        vt.insert(vt.end(), out, out + 8);
+        remap[static_cast<size_t>(v)] = static_cast<int>(vt.size() / 8 - 1);
+        return remap[static_cast<size_t>(v)];
+    };
+    std::vector<std::pair<int, int>> sorted;
+    std::function<void(int)> emit = [&](int n) {
+        for (const ShellItem& it : so.nodes[static_cast<size_t>(n)].items) {
+            if (it.kind == 0) {
+                cmds << it.line << "\n";
+            } else if (it.kind == 1) {
+                if (!has[static_cast<size_t>(it.child)]) continue;
+                cmds << "ANIM_begin\n";
+                emit(it.child);
+                cmds << "ANIM_end\n";
+            } else {
+                sorted = byGroup[static_cast<size_t>(it.group)];
+                if (sorted.empty()) continue;
+                std::stable_sort(sorted.begin(), sorted.end(),
+                                 [](const std::pair<int, int>& a, const std::pair<int, int>& b) { return a.second < b.second; });
+                for (size_t s = 0; s < sorted.size();) {
+                    const int key = sorted[s].second;
+                    const size_t start = idx.size();
+                    for (; s < sorted.size() && sorted[s].second == key; ++s) {
+                        const ShellTri& t = so.tris[static_cast<size_t>(sorted[s].first)];
+                        for (int q = 0; q < 3; ++q) idx.push_back(vertex(t.v[q]));
+                    }
+                    const int bucket = key / 2;
+                    cmds << "ANIM_begin\nANIM_show " << (bucket + 0.5) / kShellBuckets
+                         << " 2 xpparticles/shell/coverage\n";
+                    if (key & 1) cmds << "ANIM_hide 0.5 2 xpparticles/shell/inside\n";
+                    cmds << "TRIS " << start << " " << (idx.size() - start) << "\nANIM_end\n";
+                }
+            }
+        }
+    };
+    emit(0);
+
+    std::ofstream out(path, std::ios::trunc);
+    out.setf(std::ios::fixed);
+    out << "I\n800\nOBJ\n\nTEXTURE " << o.texture << "\nPOINT_COUNTS " << vt.size() / 8 << " 0 0 " << idx.size()
+        << "\n\n";
+    char buf[256];
+    for (size_t i = 0; i < vt.size(); i += 8) {
+        std::snprintf(buf, sizeof(buf), "VT %.4f %.4f %.4f %.3f %.3f %.3f %.3f %.3f\n", vt[i], vt[i + 1], vt[i + 2],
+                      vt[i + 3], vt[i + 4], vt[i + 5], vt[i + 6], vt[i + 7]);
+        out << buf;
+    }
+    size_t i = 0;
+    for (; i + 10 <= idx.size(); i += 10) {
+        out << "IDX10";
+        for (size_t j = 0; j < 10; ++j) out << " " << idx[i + j];
+        out << "\n";
+    }
+    for (; i < idx.size(); ++i) out << "IDX " << idx[i] << "\n";
+    out << "\n" << cmds.str();
+    return out ? kept : 0;
+}
+
 } // namespace
 
 // Logs X-Plane's light switches and brightnesses going on (above 0.5) or
@@ -782,13 +1031,50 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
 {
     char file[512] = {0}, path[2048] = {0};
     XPLMGetNthAircraftModel(0, file, path);
-    if (!force && path == scannedPath_ && maxBeams == scannedMax_) return beams_;
+
+    // The snow shell's files are named after the aircraft (its .acf's path,
+    // size and date) and the shell options, so they are built once.
+    shellKey_.clear();
+    if (!shellOpt_.dir.empty() && path[0]) {
+        std::error_code ec;
+        const fs::path acfPath = fs::u8path(path);
+        const auto size = fs::file_size(acfPath, ec);
+        const long long when = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::seconds>(fs::last_write_time(acfPath, ec).time_since_epoch()).count());
+        std::ostringstream id;
+        id << path << "|" << size << "|" << when << "|" << shellOpt_.thick << "|" << shellOpt_.minUp << "|"
+           << shellOpt_.maxTris << "|" << shellOpt_.texture << "|" << kShellFormat;
+        char hex[32];
+        std::snprintf(hex, sizeof(hex), "%016llx",
+                      static_cast<unsigned long long>(std::hash<std::string>()(id.str())));
+        shellKey_ = hex;
+    }
+    if (!force && path == scannedPath_ && maxBeams == scannedMax_ && shellKey_ == scannedShellKey_) return beams_;
     scannedPath_ = path;
     scannedMax_ = maxBeams;
+    scannedShellKey_ = shellKey_;
     beams_.clear();
     drips_.clear();
+    shellParts_.clear();
     if (!path[0]) return beams_;
     xppLog("Reading the aircraft's lights from %s", path);
+
+    // A shell built before: its list of parts.
+    bool buildShell = !shellKey_.empty();
+    const fs::path shellIndex = fs::u8path(shellOpt_.dir) / fs::u8path("shell_" + shellKey_ + ".txt");
+    if (buildShell) {
+        std::ifstream idx(shellIndex);
+        std::string head;
+        if (idx && std::getline(idx, head) && head.rfind("XPParticles shell", 0) == 0) {
+            ShellPart sp;
+            while (idx >> sp.file >> sp.offset.x >> sp.offset.y >> sp.offset.z >> sp.tris) shellParts_.push_back(sp);
+            buildShell = false;
+            xppLog("Snow on the aircraft: using the shell built before (shell_%s, %d part(s))", shellKey_.c_str(),
+                   static_cast<int>(shellParts_.size()));
+        }
+    }
+    std::vector<ShellObj> shellObjs;
+    std::vector<std::string> shellNames;
 
     // The .acf: the default CG (from the reference point, ft) and the objects
     // with their offsets (ft).
@@ -844,7 +1130,69 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
         if (!fs::exists(p, ec)) continue;
         ++objs;
         xppLog("  reading %s", o.second.c_str());
-        readObj(p, objOff[o.first], cg, found, generic, lines, grid.get());
+        ShellObj* so = nullptr;
+        if (buildShell) {
+            shellObjs.emplace_back();
+            so = &shellObjs.back();
+            const Vec3& off = objOff[o.first];
+            so->offset = {off.x - cg.x, off.y - cg.y, off.z - cg.z};
+            shellNames.push_back(o.second);
+        }
+        readObj(p, objOff[o.first], cg, found, generic, lines, grid.get(), so);
+    }
+
+    // The snow shell: the faces open to the sky, at most maxTris of them
+    // (the biggest), one OBJ per object.
+    if (buildShell) {
+        try {
+            double hw = 0;
+            findDrips(*grid, hw); // (for the fuselage's width)
+            int k0 = -1, k1 = -1;
+            const int c0 = Grid::col(0.0);
+            for (int k = 0; k < Grid::kNz; ++k)
+                if (grid->has(c0, k) || grid->has(c0 - 1, k)) {
+                    if (k0 < 0) k0 = k;
+                    k1 = k;
+                }
+            const double frontZ = k0 >= 0 ? Grid::kZ0 + k0 * Grid::kCz : -1e9;
+            const double frontLen = k0 >= 0 ? (k1 - k0 + 1) * Grid::kCz : 0;
+            std::vector<float> areas;
+            for (const ShellObj& so : shellObjs)
+                for (const ShellTri& t : so.tris)
+                    if (shellKeeps(t, *grid, shellOpt_.minUp, 0)) areas.push_back(t.area);
+            double minArea = 0;
+            if (static_cast<long>(areas.size()) > shellOpt_.maxTris && shellOpt_.maxTris > 0) {
+                std::nth_element(areas.begin(), areas.begin() + shellOpt_.maxTris, areas.end(), std::greater<float>());
+                minArea = areas[static_cast<size_t>(shellOpt_.maxTris)];
+            }
+            long total = 0;
+            std::ofstream idx(shellIndex, std::ios::trunc);
+            idx << "XPParticles shell " << kShellFormat << "\n";
+            for (size_t i = 0; i < shellObjs.size(); ++i) {
+                ShellPart sp;
+                sp.file = "shell_" + shellKey_ + "_" + std::to_string(i) + ".obj";
+                sp.offset = shellObjs[i].offset;
+                sp.tris = writeShellObj(shellObjs[i], *grid, shellOpt_, minArea, frontZ, frontLen, hw,
+                                        fs::u8path(shellOpt_.dir) / fs::u8path(sp.file));
+                shellObjs[i].vt.clear();
+                if (sp.tris <= 0) continue;
+                total += sp.tris;
+                idx << sp.file << " " << sp.offset.x << " " << sp.offset.y << " " << sp.offset.z << " " << sp.tris << "\n";
+                shellParts_.push_back(sp);
+                xppLog("  snow shell for %s: %ld faces", shellNames[i].c_str(), sp.tris);
+            }
+            if (!idx) {
+                xppLog("Snow on the aircraft: could not write %s", shellIndex.u8string().c_str());
+                shellParts_.clear();
+            }
+            xppLog("Snow on the aircraft: built a shell of %ld faces in %d part(s)%s", total,
+                   static_cast<int>(shellParts_.size()),
+                   minArea > 0 ? " (the smallest left out to stay under shell_max_tris)" : "");
+        } catch (...) {
+            xppLog("Snow on the aircraft: could not build the shell");
+            shellParts_.clear();
+        }
+        shellObjs.clear();
     }
 
     // Where water drips off.

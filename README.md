@@ -33,6 +33,16 @@ rain and snow *in the world around the aircraft*:
   also across cleared runways, higher in stronger wind (`drift_*` settings).
   It needs cold, dry snow (below about 0 °C) and you near the ground.
   `Log.txt` shows X-Plane's ground snow and runway condition as they change.
+- **Snow builds up on the aircraft.** The plugin builds a snow layer from the
+  aircraft's own 3D model: the upward-facing surfaces open to the sky (wings,
+  fuselage top, stabilizer, nacelles), one OBJ per aircraft object with the
+  same animations, so it should move with flaps and other parts. Built once per
+  aircraft and kept in `particles/shell_*`. In falling snow below freezing it
+  covers the flat tops first, then more, patchily. It melts above 1 °C and
+  blows off on the takeoff roll. Loaded parked in snow below freezing, the
+  aircraft starts snowed on. In cockpit views the snow on the nose and
+  windscreen is hidden. **Test: snow on the aircraft** shows it fully at any
+  time (`shell_*` settings).
 
 Platforms: **Windows and Linux, X-Plane 12 with Vulkan.** macOS is not supported
 because X-Plane doesn't allow plugins to draw 3D under Metal.

@@ -36,7 +36,8 @@ public:
     // to apply new settings. retry = the user asked (Reload settings): load
     // even if the last load crashed X-Plane.
     void start(const std::string& pluginDir, const Params& p, bool retry);
-    void stop();
+    // keepShell: leave the snow on the aircraft loaded (a restart for rain/snow).
+    void stop(bool keepShell = false);
 
     // Every frame from a flight loop (never from a draw callback).
     void update(const FrameState& f, const Params& p);
@@ -52,6 +53,7 @@ public:
         XPLMObjectRef obj = nullptr;
         XPLMInstanceRef inst = nullptr;
         int space = 0; // the instance's coordinate space (0 = world, as created)
+        int forceSpace = -1; // always this space when X-Plane can (-1 = as attach_to_aircraft says)
     };
 
 private:
@@ -101,6 +103,20 @@ private:
     XPLMProbeRef probe_ = nullptr; // finds the ground under the camera
     int loggedDrift_ = -1, loggedRunway_ = -99, loggedSnow_ = -99;
     std::string driftSystem(const std::string& tex, const Params& p, std::string& objLines);
+
+    // Snow on the aircraft: the shell's parts (built from its 3D model),
+    // shown as far as the snow has built up (coverage 0..1).
+    System shellRefs_;                // owns the xpparticles/shell/* datarefs
+    std::vector<System> shell_;       // one per part
+    std::vector<Vec3> shellOffset_;   // each part's origin from the CG
+    std::string shellLoadedKey_;
+    std::string shellDir_; // where the shell is; "" = no snow on the aircraft
+    double shellCover_ = 0;
+    bool shellInit_ = false;
+    int loggedCover_ = -1;
+    void loadShell(const std::string& dir, const Params& p);
+    void unloadShell();
+    void updateShell(const FrameState& f, const Params& p);
     void updateDrift(const FrameState& f, const Params& p, double k);
     void updateDrips(const FrameState& f, const Params& p, double k, double windK, float alpha);
     // The beams: the aircraft's own lights, or else the light_* settings

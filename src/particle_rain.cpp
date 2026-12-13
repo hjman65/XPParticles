@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -224,6 +225,7 @@ void ParticleRain::registerDatarefs()
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
+    registerSystem(shellRefs_, "xpparticles/shell/", {"coverage", "inside"});
     registerSystem(drift_, "xpparticles/drift/",
                    {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
     for (int i = 0; i < kMaxDrips; ++i)
@@ -237,6 +239,8 @@ void ParticleRain::unregisterDatarefs()
     for (System& s : beams_) unregisterSystem(s);
     for (System& s : drips_) unregisterSystem(s);
     unregisterSystem(drift_);
+    unloadShell();
+    unregisterSystem(shellRefs_);
     if (probe_) XPLMDestroyProbe(probe_);
     probe_ = nullptr;
 }
@@ -684,7 +688,7 @@ Params ParticleRain::effective(const Params& in) const
 
 void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool retry)
 {
-    stop();
+    stop(true); // the snow on the aircraft stays (reloading its big OBJs would stall the sim)
     // Rain or snow, from what the weather was last frame (at the very first
     // start, force_snow, or rain; update() asks for a restart if it changes).
     snow_ = lastSnowMix_ >= 0 ? lastSnowMix_ > 0.5f : pIn.force_snow > 0.5f;
@@ -706,6 +710,20 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     const std::string dir = pluginDir + sep + "particles" + sep;
     std::error_code ec;
     fs::create_directories(fs::u8path(dir), ec);
+
+    // Snow on the aircraft: its shell is built (once per aircraft) while the
+    // aircraft's files are read, before the first read below.
+    {
+        ShellOptions so;
+        if (pIn.snow_shell != 0) {
+            so.dir = dir;
+            so.texture = "xpp_snow.png";
+            so.thick = clampd(pIn.shell_thickness_m, 0.002, 0.3);
+            so.minUp = clampd(pIn.shell_min_up, 0.1, 0.99);
+            so.maxTris = static_cast<long>(clampd(pIn.shell_max_tris, 1000, 3000000));
+        }
+        acfLights_.setShell(so);
+    }
 
     // Crash guard: this marker exists only while X-Plane loads and first runs
     // our particle files. If it is still there at start, that crashed the sim,
@@ -955,9 +973,120 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
         const std::string pss = driftSystem(driftTex, pIn, lines);
         xppLog("Drifting snow %s", load(drift_, dir, gen + "_drift", pss, lines) ? "loaded" : "NOT loaded");
     }
+
+    // Snow on the aircraft: loaded once per aircraft (and kept through
+    // restarts for rain or snow).
+    if (pIn.snow_shell != 0) {
+        try {
+            acfLights_.scan(kMaxBeams, false); // only reads the files if not done yet
+        } catch (...) {
+            xppLog("Snow on the aircraft: could not read the aircraft's 3D model");
+        }
+        // Another aircraft (or other shell settings): the old one goes; the
+        // new one loads once it is cold enough to snow (or for the test), see updateShell().
+        if (acfLights_.shellKey() != shellLoadedKey_) unloadShell();
+        shellDir_ = dir;
+    } else {
+        unloadShell();
+        shellDir_.clear();
+    }
 }
 
-void ParticleRain::stop()
+// ------------------------------------------------------------- snow on the aircraft
+
+namespace {
+
+// Snow: white with a faint blue, soft lumps (tiles every 2 m on the shell).
+bool writeSnowTexture(const std::string& path)
+{
+    const int n = 128;
+    std::vector<unsigned char> rgba(static_cast<size_t>(n * n * 4));
+    auto h = [](int x, int y) {
+        uint32_t v = static_cast<uint32_t>(x & 127) * 73856093u ^ static_cast<uint32_t>(y & 127) * 19349663u;
+        v ^= v >> 13;
+        v *= 0x5bd1e995u;
+        v ^= v >> 15;
+        return (v & 0xffffu) / 65535.0;
+    };
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            // Two octaves of smooth noise that tile (periods 16 and 4 pixels).
+            double v = 0;
+            for (int o = 0; o < 2; ++o) {
+                const int c = o == 0 ? 16 : 4;
+                const int x0 = x / c, y0 = y / c;
+                const double fx = (x % c + 0.5) / c, fy = (y % c + 0.5) / c;
+                const int m = n / c;
+                const double a = h((x0) % m, (y0) % m), b = h((x0 + 1) % m, (y0) % m), cc = h((x0) % m, (y0 + 1) % m),
+                             d = h((x0 + 1) % m, (y0 + 1) % m);
+                const double sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+                v += (o == 0 ? 0.7 : 0.3) * ((a * (1 - sx) + b * sx) * (1 - sy) + (cc * (1 - sx) + d * sx) * sy);
+            }
+            const double l = 0.88 + 0.12 * v;
+            unsigned char* p = &rgba[static_cast<size_t>((y * n + x) * 4)];
+            p[0] = static_cast<unsigned char>(std::lround(255 * l * 0.96));
+            p[1] = static_cast<unsigned char>(std::lround(255 * l * 0.98));
+            p[2] = static_cast<unsigned char>(std::lround(255 * l));
+            p[3] = 255;
+        }
+    return writePng(path, n, n, rgba);
+}
+
+} // namespace
+
+void ParticleRain::loadShell(const std::string& dir, const Params& p)
+{
+    (void)p;
+    const std::vector<ShellPart>& parts = acfLights_.shellParts();
+    shellLoadedKey_ = acfLights_.shellKey();
+    shellInit_ = false; // a new aircraft: decide again whether it starts snowed on
+    if (parts.empty()) {
+        xppLog("Snow on the aircraft: no shell (nothing found to put snow on, or the model could not be read)");
+        return;
+    }
+    if (!writeSnowTexture(dir + "xpp_snow.png")) xppLog("Snow on the aircraft: could not write its texture");
+    char sys[2048] = {0};
+    XPLMGetSystemPath(sys);
+    const std::string root = sys;
+    const auto t0 = std::chrono::steady_clock::now();
+    long faces = 0;
+    for (const ShellPart& sp : parts) {
+        std::string rel = dir + sp.file;
+        if (rel.compare(0, root.size(), root) == 0) rel = rel.substr(root.size());
+        xppLog("Loading %s", rel.c_str());
+        System s;
+        s.refNames = shellRefs_.refNames;
+        s.values.assign(s.refNames.size(), 0.0f);
+        s.forceSpace = kSpaceAcfExterior; // part of the aircraft: X-Plane moves it with it, if it can
+        s.obj = XPLMLoadObject(rel.c_str());
+        if (!s.obj) {
+            xppLog("X-Plane could not load %s", rel.c_str());
+            continue;
+        }
+        show(s, true);
+        if (!s.inst) {
+            XPLMUnloadObject(s.obj);
+            continue;
+        }
+        shell_.push_back(std::move(s));
+        shellOffset_.push_back(sp.offset);
+        faces += sp.tris;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    xppLog("Snow on the aircraft: %d of %d part(s) loaded, %ld faces, in %.0f ms", static_cast<int>(shell_.size()),
+           static_cast<int>(parts.size()), faces, ms);
+}
+
+void ParticleRain::unloadShell()
+{
+    for (System& s : shell_) unload(s);
+    shell_.clear();
+    shellOffset_.clear();
+    shellLoadedKey_.clear();
+}
+
+
+void ParticleRain::stop(bool keepShell)
 {
     // A normal stop is not a crash.
     if (!marker_.empty()) {
@@ -969,6 +1098,7 @@ void ParticleRain::stop()
     for (System& s : beams_) unload(s);
     for (System& s : drips_) unload(s);
     unload(drift_);
+    if (!keepShell) unloadShell();
 }
 
 namespace {
@@ -1046,9 +1176,10 @@ struct Attach {
 void ParticleRain::place(System& s, const Vec3& pos, double psi, double theta, double phi)
 {
     if (!s.inst) return;
-    if (s.space != gAttach.space && gSetCoordSpace) {
-        gSetCoordSpace(s.inst, gAttach.space, 0);
-        s.space = gAttach.space;
+    const int wantSpace = s.forceSpace >= 0 && gSetCoordSpace ? s.forceSpace : gAttach.space;
+    if (s.space != wantSpace && gSetCoordSpace) {
+        gSetCoordSpace(s.inst, wantSpace, 0);
+        s.space = wantSpace;
     }
     Vec3 at = pos;
     if (s.space != kSpaceWorld) {
@@ -1360,12 +1491,12 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     // attach_to_aircraft: the instances ride on the aircraft (X-Plane 12.4.4+).
     {
         const int want = static_cast<int>(std::lround(clampd(pIn.attach_to_aircraft, 0, 2)));
-        if (want != 0 && !gSetCoordSpaceLooked) {
+        if (!gSetCoordSpaceLooked) {
             gSetCoordSpaceLooked = true;
             gSetCoordSpace = reinterpret_cast<SetCoordSpaceFn>(XPLMFindSymbol("XPLMInstanceSetCoordinateSpace"));
             if (!gSetCoordSpace)
-                xppLog("attach_to_aircraft: this X-Plane has no XPLMInstanceSetCoordinateSpace (needs 12.4.4 or "
-                       "newer); the rain stays placed in the world");
+                xppLog("This X-Plane has no XPLMInstanceSetCoordinateSpace (needs 12.4.4 or newer): rain and the "
+                       "snow on the aircraft are placed in the world every frame (attach_to_aircraft has no effect)");
         }
         const int space = !gSetCoordSpace || want == 0 ? kSpaceWorld
                           : want == 1                  ? kSpaceAcfExterior
@@ -1388,6 +1519,7 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         lastTime_ = now;
     }
     if (p.beam_rain != 0) AircraftLights::watch();
+    updateShell(f, pIn); // (also when no rain is loaded)
     if (!main_.inst) return;
     const float life = std::max(p.particle_life_s, 0.1f);
     const float precip = p.enabled != 0 ? f.precip : 0.0f;
@@ -1786,4 +1918,56 @@ void ParticleRain::updateDrift(const FrameState& f, const Params& p, double k)
     v[kAlpha] = night + (1.0f - night) * f.daylight;
     setAim(v, bf, u);
     place(drift_, at, bf.psi, bf.theta, bf.phi);
+}
+
+// How much snow lies on the aircraft (0..1): it builds up in falling snow
+// below freezing (fully in shell_build_s of heavy snow), melts above 1 C,
+// and blows off at speed. Loaded parked in snow below freezing, it starts
+// snowed on (as much as the ground is).
+void ParticleRain::updateShell(const FrameState& f, const Params& p)
+{
+    const double speed = len(f.cameraVel);
+    const double t = f.dbgTempC;
+    // Loaded once it is cold enough for snow (below 3 C) or for the test.
+    if (!shellDir_.empty() && shellLoadedKey_ != acfLights_.shellKey() && (t < 3 || p.shell_force >= 0))
+        loadShell(shellDir_, p);
+    if (!shellInit_) {
+        shellInit_ = true;
+        shellCover_ = 0;
+        if (p.shell_start_covered != 0 && speed < 2 && t < 0.5 && f.groundSnow > 0)
+            shellCover_ = 0.9 * clampd(f.groundSnow / std::max(p.drift_full_snow, 0.01f), 0, 1);
+        xppLog("Snow on the aircraft at the start: %.2f (ground snow %.2f, %.1f C, %.1f m/s)", shellCover_,
+               f.groundSnow, t, speed);
+    }
+    const double dt = frameDt_;
+    const double snowing = p.enabled != 0 ? f.precip * f.snowMix : 0.0;
+    if (t < 0.5) shellCover_ += snowing * dt / std::max(p.shell_build_s, 10.0f);
+    if (t > 1.0) shellCover_ -= (t - 1.0) * dt / std::max(p.shell_melt_s, 10.0f);
+    if (speed > p.shell_blow_mps) shellCover_ *= std::exp(-dt * (speed - p.shell_blow_mps) / 20.0);
+    shellCover_ = clampd(shellCover_, 0, 1);
+    const double shown = p.enabled == 0 ? 0.0 : p.shell_force >= 0 ? clampd(p.shell_force, 0, 1) : shellCover_;
+    {
+        const int q = static_cast<int>(std::lround(shown * 10));
+        if (q != loggedCover_) {
+            loggedCover_ = q;
+            xppLog("Snow on the aircraft: %.1f%s", shown, p.shell_force >= 0 ? " (shell_force)" : "");
+        }
+    }
+    shellRefs_.values[0] = static_cast<float>(shown);
+    shellRefs_.values[1] = f.insideView ? 1.0f : 0.0f;
+    if (shell_.empty()) return;
+
+    // The aircraft's orientation (inverse of rotate(): see place()).
+    const Vec3 &X = f.acfRight, &Y = f.acfUp, &Z = f.acfBack;
+    const double theta = -std::asin(clampd(Z.y, -1, 1)) * kRadToDeg;
+    const double psi = std::atan2(-Z.x, Z.z) * kRadToDeg;
+    const double phi = -std::atan2(X.y, Y.y) * kRadToDeg;
+    for (size_t i = 0; i < shell_.size(); ++i) {
+        System& s = shell_[i];
+        s.values[0] = shellRefs_.values[0];
+        s.values[1] = shellRefs_.values[1];
+        const Vec3& o = shellOffset_[i];
+        const Vec3 at = add(f.acfPos, add(scale(X, o.x), add(scale(Y, o.y), scale(Z, o.z))));
+        place(s, at, psi, theta, phi);
+    }
 }

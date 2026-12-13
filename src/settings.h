@@ -61,6 +61,15 @@
     X(drift_width_m, 0.007f, "Drifting snow streak width (m)") \
     X(drift_length, 0.03f, "Drifting snow streak length (motion blur)") \
     X(drift_alpha, 0.10f, "Drifting snow opacity 0..1") \
+    X(snow_shell, 1.0f, "1 = snow builds up on the aircraft's upper surfaces (wings, fuselage, stabilizer)") \
+    X(shell_force, -1.0f, "Test: -1 = snow on the aircraft follows the weather; 0..1 = this much of it, always") \
+    X(shell_build_s, 1200.0f, "Seconds of heavy snowfall (below freezing) until the aircraft is fully covered") \
+    X(shell_melt_s, 600.0f, "Melting: seconds to lose all of it, per degree C above 1 C") \
+    X(shell_blow_mps, 15.0f, "Faster than this (m/s; 15 = 29 kt) the airflow blows the snow off") \
+    X(shell_start_covered, 1.0f, "1 = when you load parked in snow below freezing, the aircraft starts snowed on") \
+    X(shell_thickness_m, 0.02f, "The snow layer sits this far off the surface (m); rebuilds the shell") \
+    X(shell_min_up, 0.45f, "Snow only on faces at least this upward (0..1; 0.45 = up to ~63 deg slope); rebuilds the shell") \
+    X(shell_max_tris, 400000.0f, "At most this many faces in the shell (the smallest left out); rebuilds the shell") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.015f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \

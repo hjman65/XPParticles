@@ -53,8 +53,31 @@ struct DripEdge {
     bool belly = false;
 };
 
+// The snow shell: a copy of the aircraft's upward-facing outer surfaces,
+// lifted a little, written as one OBJ per aircraft object with the same
+// animations (so it follows flaps, wing flex and the like).
+struct ShellPart {
+    std::string file; // OBJ file name, in the shell folder
+    Vec3 offset;      // the object's origin relative to the CG (aircraft frame, m)
+    long tris = 0;
+};
+
+struct ShellOptions {
+    std::string dir;     // where the OBJs go ("" = no shell)
+    std::string texture; // the texture file name they use (in dir)
+    double thick = 0.02; // lifted this far off the surface (m)
+    double minUp = 0.45; // faces at least this upward (normal's up component)
+    long maxTris = 400000;
+};
+
 class AircraftLights {
 public:
+    // Set before scan(): also build (or find, if already built) the snow
+    // shell. The parts are kept until the next scan.
+    void setShell(const ShellOptions& o) { shellOpt_ = o; }
+    const std::vector<ShellPart>& shellParts() const { return shellParts_; }
+    const std::string& shellKey() const { return shellKey_; } // changes with the aircraft and the options
+
     // From the last scan: where water drips off the aircraft, strongest
     // first, and the height of the model's lowest point (its wheels: the
     // ground, when parked) relative to the CG (m).
@@ -77,4 +100,7 @@ private:
     std::vector<AcfBeam> beams_;
     std::vector<DripEdge> drips_;
     double groundY_ = -2;
+    ShellOptions shellOpt_;
+    std::vector<ShellPart> shellParts_;
+    std::string shellKey_, scannedShellKey_;
 };
