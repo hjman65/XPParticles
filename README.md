@@ -28,6 +28,11 @@ rain and snow *in the world around the aircraft*:
   settings). Parked and taxiing only: above `drip_max_speed_mps` the airflow
   blows the water away. `Log.txt` lists the places it found
   ("drip N: edge ..."). Encrypted models have nothing to read, so they don't drip.
+- **Snow drifts over the ground in the wind.** Where X-Plane has snow lying
+  on the ground, wind above about 10 kt carries it low along the surface,
+  also across cleared runways, higher in stronger wind (`drift_*` settings).
+  It needs cold, dry snow (below about 0 °C) and you near the ground.
+  `Log.txt` shows X-Plane's ground snow and runway condition as they change.
 
 Platforms: **Windows and Linux, X-Plane 12 with Vulkan.** macOS is not supported
 because X-Plane doesn't allow plugins to draw 3D under Metal.

@@ -95,6 +95,13 @@ private:
     std::vector<double> dripLife_;    // each one's drop life (s): long enough to reach the ground
     double wetness_ = 0;              // 0 dry .. 1 dripping fully; kept across restarts
     std::string dripSystem(const std::string& tex, const Params& p, size_t i, std::string& objLines);
+
+    // Snow drifting over the ground in the wind (from X-Plane's snow cover).
+    System drift_;
+    XPLMProbeRef probe_ = nullptr; // finds the ground under the camera
+    int loggedDrift_ = -1, loggedRunway_ = -99, loggedSnow_ = -99;
+    std::string driftSystem(const std::string& tex, const Params& p, std::string& objLines);
+    void updateDrift(const FrameState& f, const Params& p, double k);
     void updateDrips(const FrameState& f, const Params& p, double k, double windK, float alpha);
     // The beams: the aircraft's own lights, or else the light_* settings
     // (then fallback_ is true and beam i is FrameState beam i).

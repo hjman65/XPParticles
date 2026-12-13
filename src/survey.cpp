@@ -63,10 +63,14 @@ std::string valueOf(XPLMDataRef r, XPLMDataTypeID type)
 // Every registered dataref whose name contains one of the patterns.
 void listDatarefs(std::ofstream& out)
 {
+    // Rain, particles, snow on the ground and runways (wxr/twxr: xa-snow wrote
+    // snow_now, ice_now and twxr/snow_area_width), runway conditions, spray.
     const char* patterns[] = {"sim/private/controls/rain/", "sim/private/controls/particle",
+                              "sim/private/controls/wxr/", "sim/private/controls/twxr/", "runway_friction",
+                              "snow", "spray", "splash", "puddle",
                               "sim/private/controls/precip", "sim/private/controls/snow"};
     const int count = XPLMCountDataRefs();
-    out << "== X-Plane rain and particle settings (" << count << " datarefs searched)\n";
+    out << "== X-Plane rain, particle, snow and runway settings (" << count << " datarefs searched)\n";
     std::vector<XPLMDataRef> refs(static_cast<size_t>(std::max(count, 0)));
     if (count > 0) XPLMGetDataRefsByIndex(0, count, refs.data());
 

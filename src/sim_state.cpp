@@ -177,6 +177,8 @@ void SimState::init()
     paused_.find({"sim/time/paused"});
     viewExternal_.find({"sim/graphics/view/view_is_external"});
     acfSizeZ_.find({"sim/aircraft/view/acf_size_z"});
+    groundSnow_.find({"sim/private/controls/wxr/snow_now"});
+    runwayCond_.find({"sim/weather/region/runway_friction", "sim/weather/runway_friction"});
     eyeZ_.find({"sim/aircraft/view/acf_peZ"});
     viewHeading_.find({"sim/graphics/view/view_heading"});
     viewPitch_.find({"sim/graphics/view/view_pitch"});
@@ -222,6 +224,11 @@ const FrameState& SimState::update(const Params& p)
     }
 
     f_.dbgTempC = static_cast<float>(temp_.get(15.0));
+    // Snow lying on the ground (X-Plane's own: 0 = none, ~0.25 = 1 cm .. 0.9 =
+    // 25 cm, as xa-snow mapped it) and the runway condition (0 dry, 1-3 wet,
+    // 4-6 puddles, 7+ snow or ice), or -1 if X-Plane has no such dataref.
+    f_.groundSnow = groundSnow_.valid() ? static_cast<float>(groundSnow_.get()) : -1.0f;
+    f_.runwayCond = runwayCond_.valid() ? static_cast<float>(runwayCond_.get()) : -1.0f;
     if (p.force_snow >= 0.0f) {
         f_.snowMix = clamp01(p.force_snow);
     } else {

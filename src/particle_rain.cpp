@@ -224,6 +224,8 @@ void ParticleRain::registerDatarefs()
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
+    registerSystem(drift_, "xpparticles/drift/",
+                   {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
     for (int i = 0; i < kMaxDrips; ++i)
         registerSystem(drips_[i], "xpparticles/drip/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
@@ -234,6 +236,9 @@ void ParticleRain::unregisterDatarefs()
     unregisterSystem(main_);
     for (System& s : beams_) unregisterSystem(s);
     for (System& s : drips_) unregisterSystem(s);
+    unregisterSystem(drift_);
+    if (probe_) XPLMDestroyProbe(probe_);
+    probe_ = nullptr;
 }
 
 // ------------------------------------------------------------- files
@@ -560,6 +565,30 @@ std::string ParticleRain::dripSystem(const std::string& tex, const Params& p, si
     const std::string s = pssHeader(tex) + particleBlock(L, billboardMode()) +
                           layerEmitters("drip", 0, dripHalfLength(e), kDripThick, kDripThick, life, refs, objLines) +
                           kPssFooter;
+    gSpreadDeg = spread;
+    gLifeVar = lifeVar;
+    return s;
+}
+
+// Drifting snow: a flat layer over the ground around the camera, as high as
+// the "below" emitter is filled (set every frame by the wind), lit like snow.
+// The layer's z runs along the snow's motion, like every rain box.
+std::string ParticleRain::driftSystem(const std::string& tex, const Params& p, std::string& objLines)
+{
+    const double box = std::max(p.drift_box_m, 5.0f);
+    const double half = 0.5 * std::max(p.drift_height_m, 0.2f);
+    const double life = std::max(p.drift_life_s, 0.2f);
+    const Layer L = {"drift", maxFor(std::max(p.drift_count, 0.0f)), p.drift_width_m, p.drift_length, p.drift_alpha,
+                     clampd(p.snow_lit, 0, 1), p.snow_emissive, {1.0f, 1.0f, 1.0f}, p.snow_additive != 0};
+    const std::vector<std::string>& n = drift_.refNames;
+    const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
+                                           n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
+    // Snow skims the surface in nearly straight streams: little spread.
+    const double spread = gSpreadDeg, lifeVar = gLifeVar;
+    gSpreadDeg = 4;
+    gLifeVar = 0.3;
+    const std::string s = pssHeader(tex) + particleBlock(L, billboardMode()) +
+                          layerEmitters("drift", 0, box, half, box, life, refs, objLines) + kPssFooter;
     gSpreadDeg = spread;
     gLifeVar = lifeVar;
     return s;
@@ -913,6 +942,19 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
         xppLog("Dripping water: %d of %d place(s) loaded (of %d found in the model; drip_min_area_m2 %.1f)", loaded,
                static_cast<int>(dripEdges_.size()), static_cast<int>(all.size()), p.drip_min_area_m2);
     }
+
+    // Drifting snow (rain or snow falling or not: it is the snow on the
+    // ground), as streaks along its motion, so always the streak texture.
+    if (pIn.drifting_snow != 0) {
+        std::string driftTex = tex;
+        if (snow_) {
+            driftTex = gen + "_streak.png";
+            if (!writeStreakTexture(dir + driftTex)) driftTex = tex;
+        }
+        std::string lines;
+        const std::string pss = driftSystem(driftTex, pIn, lines);
+        xppLog("Drifting snow %s", load(drift_, dir, gen + "_drift", pss, lines) ? "loaded" : "NOT loaded");
+    }
 }
 
 void ParticleRain::stop()
@@ -926,6 +968,7 @@ void ParticleRain::stop()
     unload(main_);
     for (System& s : beams_) unload(s);
     for (System& s : drips_) unload(s);
+    unload(drift_);
 }
 
 namespace {
@@ -1583,6 +1626,7 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     }
 
     updateDrips(f, p, k, windK, main_.values[kAlpha]);
+    updateDrift(f, pIn, k);
 
     const int state = precip > 0 ? 1 : 0;
     if (state != lastState_) {
@@ -1651,4 +1695,95 @@ void ParticleRain::updateDrips(const FrameState& f, const Params& p, double k, d
         setAim(v, bf, u);
         place(s, at, bf.psi, bf.theta, bf.phi);
     }
+}
+
+// Snow drifting over the ground: wind lifts the loose snow lying there
+// (X-Plane's own snow cover) and carries it low along the surface, also
+// across cleared runways. Needs wind, dry snow (cold) and the camera near the
+// ground. The layer is as high as the wind is strong (drift_height_m at its
+// strongest).
+void ParticleRain::updateDrift(const FrameState& f, const Params& p, double k)
+{
+    // Diagnostics: X-Plane's snow and runway values as they change.
+    {
+        const int rc = f.runwayCond < 0 ? -1 : static_cast<int>(std::lround(f.runwayCond));
+        const int sn = f.groundSnow < 0 ? -1 : static_cast<int>(std::lround(f.groundSnow * 20));
+        if (rc != loggedRunway_ || sn != loggedSnow_) {
+            loggedRunway_ = rc;
+            loggedSnow_ = sn;
+            xppLog("X-Plane ground snow (wxr/snow_now) %.2f, runway condition %d (0 dry, 1-3 wet, 4-6 puddles, 7+ "
+                   "snow or ice; -1 = not found)",
+                   f.groundSnow, rc);
+        }
+    }
+    if (!drift_.inst) return;
+    float* v = drift_.values.data();
+    for (int i = 0; i < 10; ++i) v[i] = 0;
+
+    if (!probe_) probe_ = XPLMCreateProbe(xplm_ProbeY);
+    XPLMProbeInfo_t info = {};
+    info.structSize = sizeof(info);
+    if (!probe_ || XPLMProbeTerrainXYZ(probe_, static_cast<float>(f.camera.x), static_cast<float>(f.camera.y),
+                                       static_cast<float>(f.camera.z), &info) != xplm_ProbeHitTerrain)
+        return;
+    const double groundY = info.locationY;
+    const double camH = f.camera.y - groundY;
+
+    // How hard it drifts: snow to blow, wind to blow it, cold enough to be
+    // loose (wet snow near 0 C sticks), and the camera low enough to see it.
+    const double cover = std::max(f.groundSnow > 0 ? f.groundSnow / std::max(p.drift_full_snow, 0.01f) : 0.0,
+                                  static_cast<double>(f.precip * f.snowMix));
+    const double wind = std::hypot(f.wind.x, f.wind.z);
+    const double w0 = p.drift_wind_mps, w1 = std::max(p.drift_full_wind_mps, p.drift_wind_mps + 1.0f);
+    const double tw = clampd((wind - w0) / (w1 - w0), 0, 1);
+    const double windK = tw * tw * (3 - 2 * tw);
+    const double cold = clampd((0.5 - f.dbgTempC) / 4.0, 0, 1);
+    const double low = clampd((40.0 - camH) / 25.0, 0, 1);
+    const double amount = p.enabled != 0 ? clampd(cover, 0, 1) * windK * cold * low : 0.0;
+    {
+        const int q = static_cast<int>(amount * 4 + 0.5);
+        if (q != loggedDrift_) {
+            loggedDrift_ = q;
+            xppLog("Drifting snow %.2f (snow cover %.2f, wind %.1f m/s, %.1f C, camera %.0f m above the ground)", amount,
+                   cover, wind, f.dbgTempC, camH);
+        }
+    }
+    if (amount <= 0.001 || wind < 0.1) return;
+
+    // Along the wind, settling a little (0.1 m/s: more tilts the long, flat
+    // layer into the ground at one end); plus, like the rain, a share of the
+    // aircraft's reverse motion for the streaks' look.
+    const double speed = wind * std::max(p.drift_speed_scale, 0.05f);
+    const Vec3 u = {f.wind.x / wind * speed - k * f.cameraVel.x, -0.1 - k * f.cameraVel.y,
+                    f.wind.z / wind * speed - k * f.cameraVel.z};
+    const Vec3 up = {0, 1, 0};
+    const BoxFrame bf = boxFrame(f, u, false, &up);
+
+    // The layer's top: higher in stronger wind; from the cockpit of a low
+    // aircraft, kept a metre under the eyes.
+    const double half = 0.5 * std::max(p.drift_height_m, 0.2f);
+    double h = 2 * half * (0.35 + 0.65 * windK);
+    if (f.insideView) h = std::min(h, std::max(0.2, camH - 1.0));
+    const double box = std::max(p.drift_box_m, 5.0f);
+    const double life = std::max(p.drift_life_s, 0.2f);
+    // Centred on the camera over the ground, moved upstream by half of how
+    // far the snow travels, so it streams past you; a random shift every
+    // frame (no lines of particles).
+    const Vec3 rel = sub(u, f.cameraVel);
+    const double up0 = clampd(0.5 * len(rel) * life, 0, 0.6 * box);
+    Vec3 at = {f.camera.x, groundY + half * std::max(bf.Y.y, 0.2), f.camera.z};
+    at = add(at, add(scale(bf.Z, up0 + jitter(0.15 * box)), scale(bf.X, jitter(0.15 * box))));
+
+    const double count = std::max(p.drift_count, 0.0f) * amount;
+    // The "below" emitter alone, across the whole box (w = 1), from the
+    // bottom of the box up to h.
+    v[kNear + 1] = static_cast<float>(count / life);
+    v[kNear + 3] = 1.0f;
+    v[kNear + 4] = static_cast<float>(clampd(h / (2 * half), 0.05, 1));
+    v[kNear + 5] = 1.0f;
+    v[kSpeed] = static_cast<float>(len(u));
+    const float night = static_cast<float>(clampd(p.snow_night_visibility, 0, 1));
+    v[kAlpha] = night + (1.0f - night) * f.daylight;
+    setAim(v, bf, u);
+    place(drift_, at, bf.psi, bf.theta, bf.phi);
 }

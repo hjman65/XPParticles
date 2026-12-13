@@ -49,6 +49,18 @@
     X(drip_alpha, 0.35f, "Drip opacity 0..1") \
     X(drip_max_speed_mps, 25.0f, "Faster than this (m/s) the airflow blows the water away: no drips") \
     X(drip_min_area_m2, 1.0f, "Edges with less surface than this draining to them don't drip (m2)") \
+    X(drifting_snow, 1.0f, "1 = wind blows snow lying on the ground along it, low over the surface") \
+    X(drift_wind_mps, 5.0f, "Drifting starts at this wind speed (m/s; 5 = 10 kt)") \
+    X(drift_full_wind_mps, 13.0f, "Drifting is at its strongest at this wind speed (m/s; 13 = 25 kt)") \
+    X(drift_full_snow, 0.4f, "X-Plane's ground snow (snow_now) that counts as fully covered (0.4 = ~3 cm)") \
+    X(drift_count, 8000.0f, "Drifting snow particles around you at its strongest (max 16000)") \
+    X(drift_box_m, 25.0f, "Drifting snow reaches this far around you (m)") \
+    X(drift_height_m, 1.2f, "How high it drifts at its strongest (m); lower in lighter wind") \
+    X(drift_speed_scale, 0.7f, "Drifting snow moves at this share of the wind speed") \
+    X(drift_life_s, 2.0f, "How long each drifting particle lives (s)") \
+    X(drift_width_m, 0.007f, "Drifting snow streak width (m)") \
+    X(drift_length, 0.03f, "Drifting snow streak length (motion blur)") \
+    X(drift_alpha, 0.10f, "Drifting snow opacity 0..1") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.015f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \
