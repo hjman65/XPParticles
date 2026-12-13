@@ -29,6 +29,7 @@ const int kMaxParticles = 16000; // per particle type; X-Plane allows at most 16
 const double kBeamCap = 5000;   // most drops in one light beam segment (frame rate; 3000 until v0.6.7)
 const double kBeamMaxHalf = 15; // beam boxes at most 30 m each way (v0.4.8, with 114 m boxes, crashed X-Plane on load)
 const int kMaxBeams = 10;
+const int kSpaceWorld = 0, kSpaceAcfInterior = 1, kSpaceAcfExterior = 2; // XPLMCoordinateSpace_t (SDK 4.4)
 const float kLightOn = 0.05f;   // a light's brightness ratio above this counts as on
 const double kBeamTotal = 80000; // most drops in all beams together (40000 until v0.6.7; the v0.5.x crashes were the boxes' orientation, not the count)
 
@@ -223,12 +224,16 @@ void ParticleRain::registerDatarefs()
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
+    for (int i = 0; i < kMaxDrips; ++i)
+        registerSystem(drips_[i], "xpparticles/drip/" + std::to_string(i) + "/",
+                       {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
 }
 
 void ParticleRain::unregisterDatarefs()
 {
     unregisterSystem(main_);
     for (System& s : beams_) unregisterSystem(s);
+    for (System& s : drips_) unregisterSystem(s);
 }
 
 // ------------------------------------------------------------- files
@@ -524,6 +529,42 @@ std::string ParticleRain::beamSystem(const std::string& tex, const Params& p, co
            kPssFooter;
 }
 
+namespace {
+const double kDripThick = 0.08; // a drip box's half-size across the edge and along the drops' path (m)
+double dripHalfLength(const DripEdge& e)
+{
+    const double dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, dz = e.b.z - e.a.z;
+    return std::max(0.5 * std::sqrt(dx * dx + dy * dy + dz * dz), 0.25);
+}
+} // namespace
+
+// Water dripping off one edge: a thin box along it, emitting drops that fall
+// from the edge to the ground. Lit like the rain.
+std::string ParticleRain::dripSystem(const std::string& tex, const Params& p, size_t i, std::string& objLines)
+{
+    const DripEdge& e = dripEdges_[i];
+    const double life = dripLife_[i];
+    const double count = std::max(p.drip_rate, 0.0f) * e.area * life;
+    const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
+    // Full opacity from birth: a drop leaving the edge is there at once.
+    const Layer L = {"drip", maxFor(count), p.drip_width_m, p.drip_length, p.drip_alpha, clampd(p.particle_lit, 0, 1),
+                     p.particle_emissive, {0.9f * tint, 0.95f * tint, tint}, p.particle_additive != 0, false};
+    const std::vector<std::string>& n = drips_[i].refNames;
+    const std::vector<std::string> refs = {n[kNear],     n[kNear + 1], n[kNear + 2], n[kNear + 3], n[kNear + 4],
+                                           n[kNear + 5], n[kSpeed],    n[kAlpha],    n[kHeading],  n[kPitch]};
+    // Drips fall nearly straight and reach the ground: little spread, and
+    // lives that vary less than rain's (restored after).
+    const double spread = gSpreadDeg, lifeVar = gLifeVar;
+    gSpreadDeg = 2;
+    gLifeVar = 0.15;
+    const std::string s = pssHeader(tex) + particleBlock(L, billboardMode()) +
+                          layerEmitters("drip", 0, dripHalfLength(e), kDripThick, kDripThick, life, refs, objLines) +
+                          kPssFooter;
+    gSpreadDeg = spread;
+    gLifeVar = lifeVar;
+    return s;
+}
+
 // ------------------------------------------------------------- lifetime
 
 bool ParticleRain::load(System& s, const std::string& dir, const std::string& base, const std::string& pss,
@@ -567,6 +608,7 @@ void ParticleRain::show(System& s, bool on)
         for (const std::string& n : s.refNames) refs.push_back(n.c_str());
         refs.push_back(nullptr);
         s.inst = XPLMCreateInstance(s.obj, refs.data());
+        s.space = kSpaceWorld; // place() moves it to the aircraft if wanted
     } else if (!on && s.inst) {
         XPLMDestroyInstance(s.inst);
         s.inst = nullptr;
@@ -579,6 +621,7 @@ void ParticleRain::unload(System& s)
     if (s.obj) XPLMUnloadObject(s.obj);
     s.inst = nullptr;
     s.obj = nullptr;
+    s.space = kSpaceWorld;
     for (float& v : s.values) v = 0;
 }
 
@@ -688,11 +731,13 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     // X-Plane describes, or else the light_* settings.
     beamDefs_.clear();
     fallback_ = false;
+    bool lightsScanned = false; // the aircraft's files were read (lights and, for drips, its 3D model)
     if (p.beam_rain != 0) {
         const int maxBeams = kMaxBeams;
         if (p.beam_from_aircraft != 0) {
             // An exception must never reach X-Plane: that crashes it.
             try {
+                lightsScanned = true;
                 beamDefs_ = acfLights_.scan(maxBeams, retry);
             } catch (const std::exception& e) {
                 xppLog("Could not read the aircraft's lights (%s)", e.what());
@@ -834,6 +879,40 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     xppLog("Particle rain loaded (%s), plus %d of %d light beam segments", gen.c_str(), beamsLoaded,
            static_cast<int>(segments_.size()));
     lastState_ = -1;
+
+    // Water dripping off the aircraft (rain only), from the edges found in
+    // its 3D model when its lights were read.
+    dripEdges_.clear();
+    dripLife_.clear();
+    if (p.drips != 0 && !snow_) {
+        std::vector<DripEdge> all;
+        double ground = -2;
+        try {
+            if (!lightsScanned) acfLights_.scan(kMaxBeams, retry);
+            all = acfLights_.drips();
+            ground = acfLights_.groundY();
+        } catch (...) {
+            xppLog("Could not read the aircraft's 3D model for dripping water");
+        }
+        const double fall = std::max(p.drip_fall_mps, 0.5f);
+        for (const DripEdge& e : all) {
+            if (static_cast<int>(dripEdges_.size()) >= kMaxDrips) break;
+            if (e.area < p.drip_min_area_m2) continue;
+            dripEdges_.push_back(e);
+            // Long enough to fall to the ground (the model's lowest point,
+            // its wheels); drops below it are hidden by the ground.
+            const double h = std::max(0.5 * (e.a.y + e.b.y) - ground, 0.3);
+            dripLife_.push_back(clampd(1.5 * h / fall, 0.2, 6.0));
+        }
+        int loaded = 0;
+        for (size_t i = 0; i < dripEdges_.size(); ++i) {
+            std::string lines;
+            const std::string pss = dripSystem(tex, p, i, lines);
+            if (load(drips_[i], dir, gen + "_drip" + std::to_string(i), pss, lines)) ++loaded;
+        }
+        xppLog("Dripping water: %d of %d place(s) loaded (of %d found in the model; drip_min_area_m2 %.1f)", loaded,
+               static_cast<int>(dripEdges_.size()), static_cast<int>(all.size()), p.drip_min_area_m2);
+    }
 }
 
 void ParticleRain::stop()
@@ -846,6 +925,7 @@ void ParticleRain::stop()
     }
     unload(main_);
     for (System& s : beams_) unload(s);
+    for (System& s : drips_) unload(s);
 }
 
 namespace {
@@ -901,6 +981,21 @@ Fuselage fuselageOf(const FrameState& f, const Params& p)
     return fu;
 }
 
+// SDK 4.4 (X-Plane 12.4.4+) lets an instance ride on the aircraft: X-Plane
+// then moves it with the aircraft itself. Looked up at run time, so the
+// plugin still loads in older X-Plane 12 (it then stays in the world).
+typedef void (*SetCoordSpaceFn)(XPLMInstanceRef instance, int space, int aircraftIndex);
+SetCoordSpaceFn gSetCoordSpace = nullptr;
+bool gSetCoordSpaceLooked = false;
+int gLoggedSpace = -1;
+
+// This frame: the space to place the instances in, and the aircraft's
+// position (its CG, local coordinates) and body axes, to convert to it.
+struct Attach {
+    int space = kSpaceWorld;
+    Vec3 pos, right, up, back;
+} gAttach;
+
 } // namespace
 
 // Positions a system's instance at pos with the given orientation, and hands
@@ -908,11 +1003,31 @@ Fuselage fuselageOf(const FrameState& f, const Params& p)
 void ParticleRain::place(System& s, const Vec3& pos, double psi, double theta, double phi)
 {
     if (!s.inst) return;
+    if (s.space != gAttach.space && gSetCoordSpace) {
+        gSetCoordSpace(s.inst, gAttach.space, 0);
+        s.space = gAttach.space;
+    }
+    Vec3 at = pos;
+    if (s.space != kSpaceWorld) {
+        // The same place and orientation, in the aircraft's body axes
+        // (x right wing, y up, z tail) from its CG.
+        const Vec3 d = sub(pos, gAttach.pos);
+        at = {dot(d, gAttach.right), dot(d, gAttach.up), dot(d, gAttach.back)};
+        const Vec3 X = rotate(psi, theta, phi, {1, 0, 0}), Y = rotate(psi, theta, phi, {0, 1, 0}),
+                   Z = rotate(psi, theta, phi, {0, 0, 1});
+        auto body = [](const Vec3& v) { return Vec3{dot(v, gAttach.right), dot(v, gAttach.up), dot(v, gAttach.back)}; };
+        const Vec3 Xl = body(X), Yl = body(Y), Zl = body(Z);
+        // Inverse of rotate(): Z = (-sin psi cos theta, -sin theta, cos psi cos theta),
+        // X.y = cos theta sin(-phi), Y.y = cos theta cos(-phi).
+        theta = -std::asin(clampd(Zl.y, -1, 1)) * kRadToDeg;
+        psi = std::atan2(-Zl.x, Zl.z) * kRadToDeg;
+        phi = -std::atan2(Xl.y, Yl.y) * kRadToDeg;
+    }
     XPLMDrawInfo_t di = {};
     di.structSize = sizeof(di);
-    di.x = static_cast<float>(pos.x);
-    di.y = static_cast<float>(pos.y);
-    di.z = static_cast<float>(pos.z);
+    di.x = static_cast<float>(at.x);
+    di.y = static_cast<float>(at.y);
+    di.z = static_cast<float>(at.z);
     di.heading = static_cast<float>(psi);
     di.pitch = static_cast<float>(theta);
     di.roll = static_cast<float>(phi);
@@ -1198,6 +1313,32 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     }
     const Params p = effective(pIn);
     ++frame_;
+
+    // attach_to_aircraft: the instances ride on the aircraft (X-Plane 12.4.4+).
+    {
+        const int want = static_cast<int>(std::lround(clampd(pIn.attach_to_aircraft, 0, 2)));
+        if (want != 0 && !gSetCoordSpaceLooked) {
+            gSetCoordSpaceLooked = true;
+            gSetCoordSpace = reinterpret_cast<SetCoordSpaceFn>(XPLMFindSymbol("XPLMInstanceSetCoordinateSpace"));
+            if (!gSetCoordSpace)
+                xppLog("attach_to_aircraft: this X-Plane has no XPLMInstanceSetCoordinateSpace (needs 12.4.4 or "
+                       "newer); the rain stays placed in the world");
+        }
+        const int space = !gSetCoordSpace || want == 0 ? kSpaceWorld
+                          : want == 1                  ? kSpaceAcfExterior
+                                                       : kSpaceAcfInterior;
+        if (space != gLoggedSpace) {
+            gLoggedSpace = space;
+            xppLog("Rain instances: %s", space == kSpaceWorld        ? "placed in the world"
+                                         : space == kSpaceAcfExterior ? "attached to the aircraft (exterior space)"
+                                                                      : "attached to the aircraft (interior space)");
+        }
+        gAttach.space = space;
+        gAttach.pos = f.acfPos;
+        gAttach.right = f.acfRight;
+        gAttach.up = f.acfUp;
+        gAttach.back = f.acfBack;
+    }
     {
         const double now = XPLMGetElapsedTime();
         if (lastTime_ >= 0) frameDt_ = clampd(now - lastTime_, 1.0 / 240, 0.25);
@@ -1441,6 +1582,8 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         place(beams_[i], at, bf.psi, bf.theta, bf.phi);
     }
 
+    updateDrips(f, p, k, windK, main_.values[kAlpha]);
+
     const int state = precip > 0 ? 1 : 0;
     if (state != lastState_) {
         lastState_ = state;
@@ -1448,5 +1591,64 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         xppLog("Particle rain: %s (near rate %.0f/s, speed %.1f m/s, precipitation %.2f, opacity x%.2f)",
                state ? "emitting" : "idle", 2 * v[kNear] + v[kNear + 1] + v[kNear + 2], speed, f.precip,
                v[kAlpha]);
+    }
+}
+
+// Water dripping off the aircraft. The airframe gets wet in rain (fully in
+// drip_wet_s) and dries over about drip_dry_s after it; while wet, each edge
+// sheds drops in proportion to the surface draining to it. Parked and
+// taxiing only: faster, the airflow blows the water away.
+void ParticleRain::updateDrips(const FrameState& f, const Params& p, double k, double windK, float alpha)
+{
+    // Wetness: up toward how hard it rains, down as the aircraft dries.
+    const double rain = p.enabled != 0 ? f.precip * (1.0 - f.snowMix) : 0.0;
+    const double target = clampd(2.0 * rain, 0, 1); // moderate rain already wets it through
+    if (target > wetness_)
+        wetness_ = std::min(target, wetness_ + frameDt_ / std::max(p.drip_wet_s, 1.0f));
+    else
+        wetness_ = target + (wetness_ - target) * std::exp(-frameDt_ * 3.0 / std::max(p.drip_dry_s, 1.0f));
+    {
+        static int loggedQuarter = -1;
+        const int q = static_cast<int>(wetness_ * 4 + 0.5);
+        if (q != loggedQuarter) {
+            loggedQuarter = q;
+            xppLog("Aircraft wetness %.2f (%s)", wetness_, dripEdges_.empty() ? "no dripping water loaded" : "drips scale with it");
+        }
+    }
+    if (dripEdges_.empty()) return;
+
+    const double speed = len(f.cameraVel);
+    const double vmax = std::max(p.drip_max_speed_mps, 1.0f);
+    const double t = clampd((speed - 0.4 * vmax) / (0.6 * vmax), 0, 1);
+    const double speedK = 1 - t * t * (3 - 2 * t);
+    const double fall = std::max(p.drip_fall_mps, 0.5f);
+    // Like the rain: falling, drifting with the wind, and (for the streaks'
+    // look) a share of the aircraft's reverse motion.
+    const Vec3 u = {windK * f.wind.x - k * f.cameraVel.x, windK * f.wind.y - fall - k * f.cameraVel.y,
+                    windK * f.wind.z - k * f.cameraVel.z};
+    for (size_t i = 0; i < dripEdges_.size(); ++i) {
+        System& s = drips_[i];
+        if (!s.inst) continue;
+        const DripEdge& e = dripEdges_[i];
+        auto world = [&](const Vec3& b) {
+            return add(f.acfPos, add(scale(f.acfRight, b.x), add(scale(f.acfUp, b.y), scale(f.acfBack, b.z))));
+        };
+        const Vec3 A = world(e.a), B = world(e.b);
+        Vec3 along = sub(B, A);
+        if (len(along) < 1e-3) along = f.acfRight;
+        along = scale(along, 1.0 / len(along));
+        const BoxFrame bf = boxFrame(f, u, true, &along);
+        // The box's -z is the drops' path past the aircraft: start them at
+        // the edge, not a box-half above it.
+        const Vec3 at = add(scale(add(A, B), 0.5), scale(bf.Z, -kDripThick));
+        float* v = s.values.data();
+        const double rate = std::max(p.drip_rate, 0.0f) * e.area * wetness_ * speedK;
+        v[kNear] = static_cast<float>(0.5 * rate); // each half of the box
+        v[kNear + 1] = v[kNear + 2] = v[kNear + 3] = 0;
+        v[kNear + 4] = v[kNear + 5] = 0.5f;
+        v[kSpeed] = static_cast<float>(len(u));
+        v[kAlpha] = alpha;
+        setAim(v, bf, u);
+        place(s, at, bf.psi, bf.theta, bf.phi);
     }
 }

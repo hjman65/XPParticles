@@ -17,6 +17,7 @@
     X(update_check, 2.0f, "At startup: 0 = don't look for updates; 1 = look and offer in the menu; 2 = install automatically") \
     X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
     X(particle_rain, 1.0f, "1 = rain with X-Plane's own particle system (XP12), 0 = off")                 \
+    X(attach_to_aircraft, 0.0f, "Test (X-Plane 12.4.4+): 0 = rain placed in the world; 1 = attached to the aircraft (exterior); 2 = attached, interior space") \
     X(particle_count, 16000.0f, "Near layer: particles at full precipitation (max 16000)")             \
     X(particle_box_m, 10.0f, "Near layer: particles start within this distance of the camera (m)")    \
     X(particle_core_m, 3.0f, "No particles start closer than this to the camera (m)")                 \
@@ -38,6 +39,16 @@
     X(cabin_half_height_m, 2.5f, "Rain-free fuselage: half its height (m)") \
     X(particle_emissive, 0.01f, "How much streaks glow by themselves (visible at night without lights)") \
     X(particle_night_visibility, 0.2f, "How much of the sky-lit rain shows at night (0..1); lamps don't light it") \
+    X(drips, 1.0f, "1 = water drips off the aircraft's trailing edges and belly in rain (and for a while after)") \
+    X(drip_rate, 1.5f, "Drops per second per m2 of surface draining to an edge, when fully wet") \
+    X(drip_wet_s, 60.0f, "Seconds of rain until the aircraft drips fully") \
+    X(drip_dry_s, 300.0f, "After the rain: the dripping fades over about this many seconds") \
+    X(drip_fall_mps, 4.5f, "How fast drips fall (m/s)") \
+    X(drip_width_m, 0.009f, "Drip streak width (m)") \
+    X(drip_length, 0.04f, "Drip streak length (motion blur, roughly seconds)") \
+    X(drip_alpha, 0.35f, "Drip opacity 0..1") \
+    X(drip_max_speed_mps, 25.0f, "Faster than this (m/s) the airflow blows the water away: no drips") \
+    X(drip_min_area_m2, 1.0f, "Edges with less surface than this draining to them don't drip (m2)") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.015f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \

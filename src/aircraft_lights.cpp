@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <system_error>
 
@@ -242,8 +245,197 @@ template <class T> T keyed(const std::vector<std::pair<double, T>>& k, double v,
 double lerpD(const double& a, const double& b, double f) { return a + (b - a) * f; }
 Vec3 lerpV(const Vec3& a, const Vec3& b, double f) { return {a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f}; }
 
+// The aircraft's surfaces seen from above, for finding where water drips
+// off: a grid over x (span) and z (length) around the CG holding the lowest
+// surface point in each cell (aircraft frame, m).
+struct Grid {
+    static constexpr double kCx = 0.5, kCz = 0.25; // cell size across and along (m)
+    static constexpr double kX0 = -50, kZ0 = -60;  // covers x -50..50 m, z -60..60 m from the CG
+    static constexpr int kNx = 200, kNz = 480;
+    std::vector<float> minY = std::vector<float>(static_cast<size_t>(kNx * kNz), kEmpty);
+    double lowest = 1e9; // the lowest point of all (the wheels)
+    long tris = 0;
+    static constexpr float kEmpty = 1e30f;
+
+    bool has(int i, int k) const { return minY[static_cast<size_t>(i * kNz + k)] < kEmpty; }
+    float y(int i, int k) const { return minY[static_cast<size_t>(i * kNz + k)]; }
+    void mark(int i, int k, double y)
+    {
+        if (i < 0 || i >= kNx || k < 0 || k >= kNz) return;
+        float& c = minY[static_cast<size_t>(i * kNz + k)];
+        c = std::min(c, static_cast<float>(y));
+    }
+    void point(const Vec3& p)
+    {
+        const int i = static_cast<int>(std::floor((p.x - kX0) / kCx)), k = static_cast<int>(std::floor((p.z - kZ0) / kCz));
+        if (i < 0 || i >= kNx || k < 0 || k >= kNz) return;
+        mark(i, k, p.y);
+        lowest = std::min(lowest, p.y);
+    }
+    // Marks the cells a triangle covers seen from above, with its height there.
+    void triangle(const Vec3& a, const Vec3& b, const Vec3& c)
+    {
+        ++tris;
+        point(a);
+        point(b);
+        point(c);
+        const double d = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+        if (std::fabs(d) < 1e-6) return; // edge-on from above (a wall): its corners are enough
+        const int i0 = static_cast<int>(std::floor((std::min({a.x, b.x, c.x}) - kX0) / kCx));
+        const int i1 = static_cast<int>(std::floor((std::max({a.x, b.x, c.x}) - kX0) / kCx));
+        const int k0 = static_cast<int>(std::floor((std::min({a.z, b.z, c.z}) - kZ0) / kCz));
+        const int k1 = static_cast<int>(std::floor((std::max({a.z, b.z, c.z}) - kZ0) / kCz));
+        if (i1 - i0 > kNx || k1 - k0 > kNz) return; // nonsense (or a huge ground plane)
+        for (int i = std::max(i0, 0); i <= std::min(i1, kNx - 1); ++i)
+            for (int k = std::max(k0, 0); k <= std::min(k1, kNz - 1); ++k) {
+                const double x = kX0 + (i + 0.5) * kCx, z = kZ0 + (k + 0.5) * kCz;
+                const double u = ((b.x - x) * (c.z - z) - (c.x - x) * (b.z - z)) / d;
+                const double v = ((c.x - x) * (a.z - z) - (a.x - x) * (c.z - z)) / d;
+                const double w = 1 - u - v;
+                if (u < 0 || v < 0 || w < 0) continue;
+                mark(i, k, u * a.y + v * b.y + w * c.y);
+            }
+    }
+};
+
+// Whether geometry in the open ANIM blocks shows now (their ANIM_show /
+// ANIM_hide at the datarefs' current values): hidden props such as stairs or
+// ground equipment must not drip.
+bool shownNow(const std::vector<std::vector<std::pair<AcfBeam::Cond, std::string>>>& anims)
+{
+    for (const auto& level : anims)
+        for (const auto& c : level) {
+            if (!c.first.ref) continue;
+            const double v = readRef(c.first.ref, c.first.index);
+            const bool in = v >= c.first.lo && v <= c.first.hi;
+            if (c.first.show != in) return false;
+        }
+    return true;
+}
+
+// The places water drips from, found in the grid: in each strip across the
+// span (outside the fuselage) the aft end of every surface is a trailing
+// edge, which sheds what drains off the surface ahead of it; strips next to
+// each other join into edges. Along the fuselage, water runs down the sides
+// and drips off the belly.
+std::vector<DripEdge> findDrips(const Grid& g, double& fuselageHalfWidth)
+{
+    struct Run { int k0, k1; }; // cells k0..k1 (k1 the aft end)
+    auto runs = [&](int i) {
+        std::vector<Run> out;
+        int start = -1, last = -1;
+        for (int k = 0; k < Grid::kNz; ++k) {
+            if (!g.has(i, k)) continue;
+            if (start >= 0 && k - last > 2) { // more than one empty cell: a new surface
+                out.push_back({start, last});
+                start = -1;
+            }
+            if (start < 0) start = k;
+            last = k;
+        }
+        if (start >= 0) out.push_back({start, last});
+        return out;
+    };
+    auto longest = [&](int i) {
+        int n = 0;
+        for (const Run& r : runs(i)) n = std::max(n, r.k1 - r.k0 + 1);
+        return n;
+    };
+
+    // The fuselage: the strips around the centre whose longest surface is
+    // nearly as long as the centre's.
+    const int c0 = static_cast<int>(std::floor(-Grid::kX0 / Grid::kCx)); // x 0 .. 0.5
+    const int centreLen = std::max(longest(c0 - 1), longest(c0));
+    int right = c0, left = c0 - 1;
+    while (right + 1 < Grid::kNx && centreLen > 0 && longest(right + 1) >= 0.6 * centreLen) ++right;
+    while (left - 1 >= 0 && centreLen > 0 && longest(left - 1) >= 0.6 * centreLen) --left;
+    fuselageHalfWidth = 0.5 * (right - left + 1) * Grid::kCx;
+
+    std::vector<DripEdge> out;
+    const double xAt0 = Grid::kX0 + 0.5 * Grid::kCx;
+    auto zOf = [](int k) { return Grid::kZ0 + (k + 0.5) * Grid::kCz; };
+
+    // Trailing edges, each side outward from the fuselage.
+    struct Pt { double x, y, z, area; };
+    for (int side = 0; side < 2; ++side) {
+        struct Chain { std::vector<Pt> pts; int lastCol; };
+        std::vector<Chain> chains;
+        const int step = side == 0 ? 1 : -1;
+        for (int i = side == 0 ? right + 1 : left - 1; i >= 0 && i < Grid::kNx; i += step) {
+            for (const Run& r : runs(i)) {
+                const Pt p = {xAt0 + i * Grid::kCx, g.y(i, r.k1), zOf(r.k1) + 0.5 * Grid::kCz,
+                              (r.k1 - r.k0 + 1) * Grid::kCz * Grid::kCx};
+                if (p.y < g.lowest + 0.3) continue; // a wheel on the ground
+                Chain* best = nullptr;
+                for (Chain& ch : chains) {
+                    if (std::abs(i - ch.lastCol) > 2) continue; // a strip may be skipped (flap fairings)
+                    const Pt& q = ch.pts.back();
+                    if (std::fabs(q.z - p.z) <= 0.75 * std::abs(i - ch.lastCol) && std::fabs(q.y - p.y) <= 0.5) best = &ch;
+                }
+                if (best) {
+                    best->pts.push_back(p);
+                    best->lastCol = i;
+                } else {
+                    chains.push_back({{p}, i});
+                }
+            }
+        }
+        // Straight pieces of at most 8 m along each chain.
+        for (const Chain& ch : chains)
+            for (size_t s = 0; s < ch.pts.size(); s += 16) {
+                const size_t e = std::min(s + 15, ch.pts.size() - 1);
+                DripEdge d;
+                d.a = {ch.pts[s].x - 0.5 * step * Grid::kCx, ch.pts[s].y, ch.pts[s].z};
+                d.b = {ch.pts[e].x + 0.5 * step * Grid::kCx, ch.pts[e].y, ch.pts[e].z};
+                for (size_t j = s; j <= e; ++j) d.area += ch.pts[j].area;
+                out.push_back(d);
+            }
+    }
+
+    // The belly: the centre strips' lowest line, in pieces of 5 m, each end
+    // at the height most of the belly within 1.5 m has (the upper quartile:
+    // a wheel or antenna there doesn't count).
+    {
+        int k0 = -1, k1 = -1;
+        for (int i : {c0 - 1, c0})
+            for (const Run& r : runs(i))
+                if (r.k1 - r.k0 > k1 - k0) {
+                    k0 = r.k0;
+                    k1 = r.k1;
+                }
+        auto bellyY = [&](int k) {
+            float y = Grid::kEmpty;
+            for (int i : {c0 - 1, c0})
+                if (g.has(i, k)) y = std::min(y, g.y(i, k));
+            return y;
+        };
+        auto heightNear = [&](int k) {
+            std::vector<float> ys;
+            for (int j = std::max(k - 6, k0); j <= std::min(k + 6, k1); ++j)
+                if (bellyY(j) < Grid::kEmpty) ys.push_back(bellyY(j));
+            if (ys.empty()) return 0.0;
+            std::nth_element(ys.begin(), ys.begin() + ys.size() * 3 / 4, ys.end());
+            return static_cast<double>(ys[ys.size() * 3 / 4]);
+        };
+        const int piece = static_cast<int>(5.0 / Grid::kCz);
+        for (int k = k0; k0 >= 0 && k + piece / 2 <= k1; k += piece) {
+            const int e = std::min(k + piece, k1);
+            DripEdge d;
+            d.belly = true;
+            d.a = {0, heightNear(k), zOf(k)};
+            d.b = {0, heightNear(e), zOf(e)};
+            d.area = fuselageHalfWidth * (e - k) * Grid::kCz;
+            if (std::min(d.a.y, d.b.y) > g.lowest + 0.3) out.push_back(d);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const DripEdge& a, const DripEdge& b) { return a.area > b.area; });
+    return out;
+}
+
+// Reads an OBJ's lights and, if geo is given, its triangles (as drawn now:
+// animated, hidden parts left out), relative to the CG.
 void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out,
-             std::vector<Found>& generic, int& lines)
+             std::vector<Found>& generic, int& lines, Grid* geo)
 {
     std::ifstream in(file);
     if (!in) return;
@@ -271,7 +463,51 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
                 f.condText += (f.condText.empty() ? "" : "; ") + c.second;
             }
     };
+    // The geometry: the vertex and index pools, then TRIS commands that draw
+    // from them (parsed by hand: big models have millions of these lines).
+    std::vector<float> vt;
+    std::vector<int> idx;
+    auto word = [](const char* s, const char* w) {
+        const size_t n = std::strlen(w);
+        return std::strncmp(s, w, n) == 0 && (s[n] == ' ' || s[n] == '\t');
+    };
     while (std::getline(in, line)) {
+        if (geo) {
+            const char* s = line.c_str();
+            while (*s == ' ' || *s == '\t') ++s;
+            if (word(s, "VT")) {
+                char* e = const_cast<char*>(s + 2);
+                for (int j = 0; j < 3; ++j) vt.push_back(static_cast<float>(std::strtod(e, &e)));
+                continue;
+            }
+            if (word(s, "IDX10") || word(s, "IDX")) {
+                char* e = const_cast<char*>(s + (s[3] == '1' ? 5 : 3));
+                for (int j = 0; j < 10; ++j) {
+                    char* before = e;
+                    const long v = std::strtol(e, &e, 10);
+                    if (e == before) break;
+                    idx.push_back(static_cast<int>(v));
+                }
+                continue;
+            }
+            if (word(s, "TRIS")) {
+                char* e = const_cast<char*>(s + 4);
+                const long off = std::strtol(e, &e, 10), count = std::strtol(e, &e, 10);
+                if (off < 0 || count <= 0 || off + count > static_cast<long>(idx.size()) || !shownNow(anims)) continue;
+                const Xf& x = xf.back();
+                auto vertex = [&](int n) {
+                    if (n < 0 || static_cast<size_t>(3 * n + 2) >= vt.size()) return Vec3{0, 1e9, 0};
+                    const Vec3 p = x.point({vt[3 * n], vt[3 * n + 1], vt[3 * n + 2]});
+                    return Vec3{p.x + offset.x - cg.x, p.y + offset.y - cg.y, p.z + offset.z - cg.z};
+                };
+                for (long j = off; j + 2 < off + count; j += 3) {
+                    const Vec3 a = vertex(idx[j]), b = vertex(idx[j + 1]), c = vertex(idx[j + 2]);
+                    if (a.y > 1e8 || b.y > 1e8 || c.y > 1e8) continue;
+                    geo->triangle(a, b, c);
+                }
+                continue;
+            }
+        }
         std::istringstream ls(line);
         std::string key;
         if (!(ls >> key)) continue;
@@ -550,6 +786,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     scannedPath_ = path;
     scannedMax_ = maxBeams;
     beams_.clear();
+    drips_.clear();
     if (!path[0]) return beams_;
     xppLog("Reading the aircraft's lights from %s", path);
 
@@ -596,6 +833,9 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     std::vector<Found> found, generic;
     int lines = 0, objs = 0;
     const fs::path dir = acf.parent_path();
+    // The 3D model too, for where water drips off (about 2 MB; once per aircraft).
+    auto grid = std::make_unique<Grid>();
+    const auto t0 = std::chrono::steady_clock::now();
     for (const auto& o : objFile) {
         if (o.second.empty()) continue;
         std::error_code ec;
@@ -604,7 +844,26 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
         if (!fs::exists(p, ec)) continue;
         ++objs;
         xppLog("  reading %s", o.second.c_str());
-        readObj(p, objOff[o.first], cg, found, generic, lines);
+        readObj(p, objOff[o.first], cg, found, generic, lines, grid.get());
+    }
+
+    // Where water drips off.
+    {
+        double hw = 0;
+        drips_ = grid->tris > 0 ? findDrips(*grid, hw) : std::vector<DripEdge>();
+        groundY_ = grid->lowest < 1e8 ? grid->lowest : -2.0;
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        xppLog("Aircraft model: %ld triangles read in %.0f ms (with the lights); fuselage %.1f m wide, lowest point "
+               "%.1f m below the CG; %d place(s) water can drip from",
+               grid->tris, ms, 2 * hw, -groundY_, static_cast<int>(drips_.size()));
+        if (grid->tris == 0) xppLog("  (no triangles found: the model may be encrypted; no dripping water)");
+        for (size_t i = 0; i < drips_.size() && i < 40; ++i) {
+            const DripEdge& d = drips_[i];
+            xppLog("  drip %d: %s from %.1f m right, %.1f m up, %.1f m aft to %.1f m right, %.1f m up, %.1f m aft "
+                   "of the CG, %.1f m2 draining to it",
+                   static_cast<int>(i), d.belly ? "belly" : "edge", d.a.x, d.a.y, d.a.z, d.b.x, d.b.y, d.b.z, d.area);
+        }
     }
 
     // Merge lights that are one beam for the rain: duplicates (LODs, glow and

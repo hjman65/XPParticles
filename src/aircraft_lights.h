@@ -44,8 +44,23 @@ struct AcfBeam {
     std::string sources() const; // the brightness datarefs, for the log
 };
 
+// An edge water drips from in rain (a trailing edge, or a stretch of the
+// belly), found from the aircraft's own 3D model: a line from a to b in the
+// aircraft frame relative to the CG (x right, y up, z aft, m).
+struct DripEdge {
+    Vec3 a, b;
+    double area = 0;   // surface draining to it (m^2): how much water it sheds
+    bool belly = false;
+};
+
 class AircraftLights {
 public:
+    // From the last scan: where water drips off the aircraft, strongest
+    // first, and the height of the model's lowest point (its wheels: the
+    // ground, when parked) relative to the CG (m).
+    const std::vector<DripEdge>& drips() const { return drips_; }
+    double groundY() const { return groundY_; }
+
     // Reads the user's aircraft's files if it changed since the last scan.
     // Returns the beams (empty if none were found).
     const std::vector<AcfBeam>& scan(int maxBeams, bool force);
@@ -60,4 +75,6 @@ private:
     std::string scannedPath_;
     int scannedMax_ = 0;
     std::vector<AcfBeam> beams_;
+    std::vector<DripEdge> drips_;
+    double groundY_ = -2;
 };

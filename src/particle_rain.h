@@ -51,6 +51,7 @@ public:
         std::vector<float> values;
         XPLMObjectRef obj = nullptr;
         XPLMInstanceRef inst = nullptr;
+        int space = 0; // the instance's coordinate space (0 = world, as created)
     };
 
 private:
@@ -86,6 +87,15 @@ private:
     System main_;
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;
+
+    // Water dripping off the aircraft: one system per edge (rain only).
+    static const int kMaxDrips = 24;
+    System drips_[kMaxDrips];
+    std::vector<DripEdge> dripEdges_; // the loaded ones, in order
+    std::vector<double> dripLife_;    // each one's drop life (s): long enough to reach the ground
+    double wetness_ = 0;              // 0 dry .. 1 dripping fully; kept across restarts
+    std::string dripSystem(const std::string& tex, const Params& p, size_t i, std::string& objLines);
+    void updateDrips(const FrameState& f, const Params& p, double k, double windK, float alpha);
     // The beams: the aircraft's own lights, or else the light_* settings
     // (then fallback_ is true and beam i is FrameState beam i).
     AircraftLights acfLights_;

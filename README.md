@@ -20,6 +20,14 @@ rain and snow *in the world around the aircraft*:
   or wig-wag lights flash in the rain too.
 - Snow falls slowly, flutters and is drawn as soft flakes, with rain/snow chosen
   by outside air temperature.
+- **Water drips off the aircraft in rain.** The plugin finds the trailing
+  edges (wings, flaps, stabilizer, nacelles) and the belly in the aircraft's
+  own 3D model. Each one sheds drops in proportion to the surface draining to
+  it, falling to the ground. The aircraft gets wet over the first minute of
+  rain and keeps dripping for a few minutes after the rain stops (`drip_*`
+  settings). Parked and taxiing only: above `drip_max_speed_mps` the airflow
+  blows the water away. `Log.txt` lists the places it found
+  ("drip N: edge ..."). Encrypted models have nothing to read, so they don't drip.
 
 Platforms: **Windows and Linux, X-Plane 12 with Vulkan.** macOS is not supported
 because X-Plane doesn't allow plugins to draw 3D under Metal.
@@ -73,6 +81,12 @@ size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
 - **Test: solid white particles** draws every particle as solid white on top
   of everything. If you see nothing even then, drawing itself fails: check
   `Log.txt`.
+- **Test: attach rain to the aircraft** (X-Plane 12.4.4 or newer) lets
+  X-Plane carry the rain's emitters along with the aircraft instead of the
+  plugin placing them in the world every frame (`attach_to_aircraft`: 0 =
+  world, 1 = aircraft exterior, 2 = aircraft interior). It switches live, so
+  you can compare. `Log.txt` says which is in use, or that this X-Plane is
+  too old for it.
 - Every setting is a live dataref `xpparticles/<name>`. Install
   [DataRefTool](https://datareftool.com/), search for `xpparticles`, change
   values while watching the effect, then **Plugins > XPParticles > Save settings**.

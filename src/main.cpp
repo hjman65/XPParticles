@@ -38,7 +38,7 @@ XPLMDataRef gModernDriver = nullptr;
 XPLMMenuID gMenu = nullptr;
 XPPHost* gHost = nullptr; // set when run by the loader (XPParticles.xpl)
 int gItemUpdate = -1;
-int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1;
+int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1, gItemAttach = -1;
 
 struct ActiveOverride {
     DataRef ref;
@@ -114,10 +114,11 @@ void updateMenuChecks()
     XPLMCheckMenuItem(gMenu, gItemSnow, forcedSnow ? xplm_Menu_Checked : xplm_Menu_Unchecked);
     XPLMCheckMenuItem(gMenu, gItemWeather, weather ? xplm_Menu_Checked : xplm_Menu_Unchecked);
     XPLMCheckMenuItem(gMenu, gItemSolid, p.debug_solid != 0 ? xplm_Menu_Checked : xplm_Menu_Unchecked);
+    XPLMCheckMenuItem(gMenu, gItemAttach, p.attach_to_aircraft != 0 ? xplm_Menu_Checked : xplm_Menu_Unchecked);
 }
 
 enum MenuItem {
-    kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid,
+    kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuAttach,
     kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey, kMenuUpdate
 };
 
@@ -139,6 +140,7 @@ void menuHandler(void*, void* itemRef)
         p.force_snow = 1;
         break;
     case kMenuSolid: p.debug_solid = p.debug_solid != 0 ? 0.0f : 1.0f; break;
+    case kMenuAttach: p.attach_to_aircraft = p.attach_to_aircraft != 0 ? 0.0f : 1.0f; break;
     case kMenuReload: {
         // Keep the menu's test toggles: reloading is for trying new values
         // while e.g. rain is forced.
@@ -149,6 +151,7 @@ void menuHandler(void*, void* itemRef)
         p.force_precip = keep.force_precip;
         p.force_snow = keep.force_snow;
         p.debug_solid = keep.debug_solid;
+        p.attach_to_aircraft = keep.attach_to_aircraft;
         applyOverrides();
         if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p, true);
         break;
@@ -167,8 +170,8 @@ void menuHandler(void*, void* itemRef)
         return;
     default: break;
     }
-    xppLog("Menu: enabled %g, force_precip %g, force_snow %g, debug_solid %g", p.enabled, p.force_precip,
-           p.force_snow, p.debug_solid);
+    xppLog("Menu: enabled %g, force_precip %g, force_snow %g, debug_solid %g, attach_to_aircraft %g", p.enabled, p.force_precip,
+           p.force_snow, p.debug_solid, p.attach_to_aircraft);
     updateMenuChecks();
 }
 
@@ -186,6 +189,7 @@ void createMenu()
     gItemRain = add("Test: force rain", kMenuRain);
     gItemSnow = add("Test: force snow", kMenuSnow);
     gItemSolid = add("Test: solid white particles", kMenuSolid);
+    gItemAttach = add("Test: attach rain to the aircraft (X-Plane 12.4.4+)", kMenuAttach);
     XPLMAppendMenuSeparator(gMenu);
     add("Reload settings", kMenuReload);
     add("Save settings", kMenuSave);
