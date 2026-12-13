@@ -70,6 +70,9 @@
     X(shell_thickness_m, 0.02f, "The snow layer sits this far off the surface (m); rebuilds the shell") \
     X(shell_min_up, 0.45f, "Snow only on faces at least this upward (0..1; 0.45 = up to ~63 deg slope); rebuilds the shell") \
     X(shell_max_tris, 400000.0f, "At most this many faces in the shell (the smallest left out); rebuilds the shell") \
+    X(ws_snow, 1.0f, "1 = snow on the windshield that the wipers clear (needs snow_shell and wipers in the 3D model)") \
+    X(ws_build_s, 300.0f, "Seconds of heavy snowfall (below freezing) until the windshield is covered") \
+    X(ws_heat_s, 60.0f, "With window heat on, seconds for it to melt the windshield snow") \
     X(beam_rain, 1.0f, "1 = extra rain glowing in the aircraft's landing and taxi light beams")      \
     X(beam_alpha, 0.015f, "Opacity of rain in the light beams 0..1")                                    \
     X(beam_density, 0.5f, "Density of beam rain relative to the near layer")                         \

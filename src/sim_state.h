@@ -78,6 +78,7 @@ struct FrameState {
     float dbgLanding = 0, dbgTaxi = 0, dbgTempC = 0;
     float groundSnow = -1; // X-Plane's snow on the ground (-1 = unknown)
     float runwayCond = -1; // X-Plane's runway condition (-1 = unknown)
+    bool windowHeat = false; // the windshield heat is on
 };
 
 class SimState {
@@ -105,6 +106,6 @@ private:
     DataRef camX_, camY_, camZ_;
     DataRef sunPitch_, paused_;
     DataRef viewExternal_, acfSizeZ_, eyeZ_, viewHeading_, viewPitch_;
-    DataRef groundSnow_, runwayCond_;
+    DataRef groundSnow_, runwayCond_, windowHeat_;
     DataRef landingRatio_, landingSwitch_, taxiRatio_, taxiSwitch_;
 };

@@ -40,9 +40,17 @@ rain and snow *in the world around the aircraft*:
   aircraft and kept in `particles/shell_*`. In falling snow below freezing it
   covers the flat tops first, then more, patchily. It melts above 1 °C and
   blows off on the takeoff roll. Loaded parked in snow below freezing, the
-  aircraft starts snowed on. In cockpit views the snow on the nose and
-  windscreen is hidden. **Test: snow on the aircraft** shows it fully at any
-  time (`shell_*` settings).
+  aircraft starts snowed on. In cockpit views the snow on the nose is hidden.
+  **Test: snow on the aircraft** shows it fully at any time (`shell_*`
+  settings).
+- **Snow on the windshield, cleared by the wipers.** The plugin finds the
+  wipers in the aircraft's 3D model (from their animation) and puts snow on
+  the glass around them, seen from the cockpit too. It builds up in falling
+  snow below freezing, faster than on the rest of the aircraft. Wherever a
+  blade sweeps, the snow is gone, and it builds up again between sweeps.
+  Window heat melts it. The log lists the wipers found; an aircraft whose
+  wipers aren't animated in its model gets no windshield snow (`ws_*`
+  settings).
 
 Platforms: **Windows and Linux, X-Plane 12 with Vulkan.** macOS is not supported
 because X-Plane doesn't allow plugins to draw 3D under Metal.

@@ -179,6 +179,7 @@ void SimState::init()
     acfSizeZ_.find({"sim/aircraft/view/acf_size_z"});
     groundSnow_.find({"sim/private/controls/wxr/snow_now"});
     runwayCond_.find({"sim/weather/region/runway_friction", "sim/weather/runway_friction"});
+    windowHeat_.find({"sim/cockpit2/ice/ice_window_heat_on", "sim/cockpit/switches/anti_ice_window_heat"});
     eyeZ_.find({"sim/aircraft/view/acf_peZ"});
     viewHeading_.find({"sim/graphics/view/view_heading"});
     viewPitch_.find({"sim/graphics/view/view_pitch"});
@@ -229,6 +230,7 @@ const FrameState& SimState::update(const Params& p)
     // 4-6 puddles, 7+ snow or ice), or -1 if X-Plane has no such dataref.
     f_.groundSnow = groundSnow_.valid() ? static_cast<float>(groundSnow_.get()) : -1.0f;
     f_.runwayCond = runwayCond_.valid() ? static_cast<float>(runwayCond_.get()) : -1.0f;
+    f_.windowHeat = windowHeat_.get() > 0.5;
     if (p.force_snow >= 0.0f) {
         f_.snowMix = clamp01(p.force_snow);
     } else {

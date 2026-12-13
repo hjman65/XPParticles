@@ -190,13 +190,13 @@ namespace {
 
 float getValue(void* ref) { return *static_cast<const float*>(ref); }
 
-void registerSystem(ParticleRain::System& s, const std::string& prefix, std::initializer_list<const char*> names)
+void registerSystem(ParticleRain::System& s, const std::string& prefix, const std::vector<std::string>& names)
 {
     s.refNames.clear();
     s.values.assign(names.size(), 0.0f); // sized once: the accessors point into it
     s.refs.assign(names.size(), nullptr);
     size_t i = 0;
-    for (const char* n : names) {
+    for (const std::string& n : names) {
         s.refNames.push_back(prefix + n);
         s.refs[i] = XPLMRegisterDataAccessor(s.refNames[i].c_str(), xplmType_Float, 0, nullptr, nullptr, getValue,
                                              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
@@ -225,7 +225,12 @@ void ParticleRain::registerDatarefs()
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
-    registerSystem(shellRefs_, "xpparticles/shell/", {"coverage", "inside"});
+    {
+        // The windshield cells after these two (see updateShell).
+        std::vector<std::string> names = {"coverage", "inside"};
+        for (int i = 0; i < kWsCells; ++i) names.push_back("ws" + std::to_string(i));
+        registerSystem(shellRefs_, "xpparticles/shell/", names);
+    }
     registerSystem(drift_, "xpparticles/drift/",
                    {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
     for (int i = 0; i < kMaxDrips; ++i)
@@ -1938,6 +1943,9 @@ void ParticleRain::updateShell(const FrameState& f, const Params& p)
             shellCover_ = 0.9 * clampd(f.groundSnow / std::max(p.drift_full_snow, 0.01f), 0, 1);
         xppLog("Snow on the aircraft at the start: %.2f (ground snow %.2f, %.1f C, %.1f m/s)", shellCover_,
                f.groundSnow, t, speed);
+        for (double& a : wsAmount_) a = shellCover_; // the windshield as much
+        wsHavePrev_ = false;
+        for (bool& m : wsMoved_) m = false;
     }
     const double dt = frameDt_;
     const double snowing = p.enabled != 0 ? f.precip * f.snowMix : 0.0;
@@ -1956,6 +1964,7 @@ void ParticleRain::updateShell(const FrameState& f, const Params& p)
     shellRefs_.values[0] = static_cast<float>(shown);
     shellRefs_.values[1] = f.insideView ? 1.0f : 0.0f;
     if (shell_.empty()) return;
+    updateWindshield(f, p);
 
     // The aircraft's orientation (inverse of rotate(): see place()).
     const Vec3 &X = f.acfRight, &Y = f.acfUp, &Z = f.acfBack;
@@ -1964,10 +1973,59 @@ void ParticleRain::updateShell(const FrameState& f, const Params& p)
     const double phi = -std::atan2(X.y, Y.y) * kRadToDeg;
     for (size_t i = 0; i < shell_.size(); ++i) {
         System& s = shell_[i];
-        s.values[0] = shellRefs_.values[0];
-        s.values[1] = shellRefs_.values[1];
+        s.values = shellRefs_.values;
         const Vec3& o = shellOffset_[i];
         const Vec3 at = add(f.acfPos, add(scale(X, o.x), add(scale(Y, o.y), scale(Z, o.z))));
         place(s, at, psi, theta, phi);
     }
+}
+
+// Snow on the windshield, per cell: like the rest of the aircraft but
+// faster to build (ws_build_s), melted by window heat, and cleared wherever
+// a wiper blade passed since the last frame.
+void ParticleRain::updateWindshield(const FrameState& f, const Params& p)
+{
+    const std::vector<WiperDef>& ws = acfLights_.wipers();
+    if (!shellInit_ || p.enabled == 0 || p.ws_snow == 0 || ws.empty()) {
+        for (int c = 0; c < kWsCells; ++c) shellRefs_.values[static_cast<size_t>(2 + c)] = 0.0f;
+        return;
+    }
+    const double dt = frameDt_;
+    const double speed = len(f.cameraVel);
+    const double t = f.dbgTempC;
+    const double snowing = f.precip * f.snowMix;
+    for (int c = 0; c < kWsCells; ++c) {
+        double& a = wsAmount_[c];
+        if (p.shell_force >= 0) {
+            // The test: fills back in over about 10 s.
+            a += (clampd(p.shell_force, 0, 1) - a) * std::min(1.0, dt / 10.0);
+        } else {
+            if (t < 0.5) a += snowing * dt / std::max(p.ws_build_s, 10.0f);
+            if (t > 1.0) a -= (t - 1.0) * dt / std::max(p.shell_melt_s, 10.0f);
+            if (f.windowHeat) a -= dt / std::max(p.ws_heat_s, 5.0f);
+            if (speed > p.shell_blow_mps) a *= std::exp(-dt * (speed - p.shell_blow_mps) / 20.0);
+        }
+        a = clampd(a, 0, 1);
+    }
+    // The wipers: the strips each blade crossed since the last frame are clear.
+    const int n = std::min(static_cast<int>(ws.size()), kMaxWipers);
+    for (int w = 0; w < n; ++w) {
+        const WiperDef& d = ws[static_cast<size_t>(w)];
+        const double angle = AircraftLights::wiperAngle(d);
+        if (wsHavePrev_ && std::fabs(angle - wsPrevA_[w]) > 0.01) {
+            if (!wsMoved_[w]) {
+                wsMoved_[w] = true;
+                xppLog("Windshield snow: wiper %d moving (%.0f deg, %s)", w, angle, d.ref.c_str());
+            }
+            const double lo = std::min(angle, wsPrevA_[w]), hi = std::max(angle, wsPrevA_[w]);
+            const double step = std::max(d.aMax - d.aMin, 1e-6) / kWiperStrips;
+            for (int b = 0; b < kWiperStrips; ++b) {
+                const double b0 = d.aMin + b * step, b1 = b0 + step;
+                if (b1 >= lo && b0 <= hi) wsAmount_[w * kWsCellsPerWiper + b] = 0;
+            }
+        }
+        wsPrevA_[w] = angle;
+    }
+    wsHavePrev_ = true;
+    for (int c = 0; c < kWsCells; ++c) shellRefs_.values[static_cast<size_t>(2 + c)] = static_cast<float>(wsAmount_[c]);
 }

@@ -335,11 +335,16 @@ struct ShellObj {
     int groups = 0;
     std::vector<float> vt; // the object's vertex pool: x y z nx ny nz each
     int lod = 0;           // ATTR_LODs seen: only the first (most detailed) is used
-    // The triangle group to add to: the open block's last item, if that is triangles.
-    int group()
+    std::vector<Xf> groupXf; // each group's animation as drawn when read (object frame)
+    // The triangle group to add to: the open block's last item, if that is
+    // triangles (no ANIM line since, so the same transform).
+    int group(const Xf& x)
     {
         ShellNode& n = nodes[stack.back()];
-        if (n.items.empty() || n.items.back().kind != 2) n.items.push_back({2, "", -1, groups++});
+        if (n.items.empty() || n.items.back().kind != 2) {
+            n.items.push_back({2, "", -1, groups++});
+            groupXf.push_back(x);
+        }
         return n.items.back().group;
     }
 };
@@ -481,9 +486,70 @@ std::vector<DripEdge> findDrips(const Grid& g, double& fuselageHalfWidth)
 // Reads an OBJ's lights and, if geo is given, its triangles (as drawn now:
 // animated, hidden parts left out), relative to the CG; if shell is given,
 // also its animation blocks and upward-facing triangles for the snow shell.
+// A wiper's animation as read (see readObj): finished at its block's end.
+struct WiperRead {
+    bool open = false;
+    size_t level = 0; // the ANIM_begin depth of its block
+    WiperDef d;
+    double minR = 1e9;
+    std::vector<Vec3> perps; // its points from the axis
+};
+
+// A wiper animation's angle for a dataref value.
+double wiperKeyed(const WiperDef& w, double v) { return keyed(w.keys, v, lerpD); }
+
 void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vector<Found>& out,
-             std::vector<Found>& generic, int& lines, Grid* geo, ShellObj* shell)
+             std::vector<Found>& generic, int& lines, Grid* geo, ShellObj* shell, std::vector<WiperDef>* wipers)
 {
+    // Windshield wipers: a rotation on a dataref named like "wiper", in an
+    // ANIM_begin block; the triangles in that block are the arm and blade.
+    WiperRead wr;
+    auto startWiper = [&](const Xf& before, Vec3 axis, const std::string& ref,
+                          std::vector<std::pair<double, double>> keys, size_t level) {
+        if (!wipers || wr.open || level == 0 || lower(ref).find("wiper") == std::string::npos) return;
+        std::sort(keys.begin(), keys.end());
+        if (keys.size() < 2) return;
+        const Vec3 ax = before.dir(axis);
+        const double n = lenv(ax);
+        if (n < 1e-9) return;
+        wr = WiperRead();
+        wr.open = true;
+        wr.level = level;
+        const Vec3 p = before.point({0, 0, 0});
+        wr.d.pivot = {p.x + offset.x - cg.x, p.y + offset.y - cg.y, p.z + offset.z - cg.z};
+        wr.d.axis = {ax.x / n, ax.y / n, ax.z / n};
+        wr.d.ref = ref;
+        wr.d.keys = keys;
+        wr.d.a0 = wiperKeyed(wr.d, objRef(ref));
+        wr.d.aMin = wr.d.aMax = keys.front().second;
+        for (const auto& k : keys) {
+            wr.d.aMin = std::min(wr.d.aMin, k.second);
+            wr.d.aMax = std::max(wr.d.aMax, k.second);
+        }
+    };
+    auto wiperPoint = [&](const Vec3& p) {
+        const Vec3 q = subv(p, wr.d.pivot);
+        const double h = dotv(q, wr.d.axis);
+        const Vec3 perp = {q.x - wr.d.axis.x * h, q.y - wr.d.axis.y * h, q.z - wr.d.axis.z * h};
+        const double r = lenv(perp);
+        wr.minR = std::min(wr.minR, r);
+        wr.d.tip = std::max(wr.d.tip, r);
+        if (wr.perps.size() < 200000) wr.perps.push_back(perp);
+    };
+    auto endWiper = [&](size_t level) {
+        if (!wr.open || level >= wr.level) return;
+        wr.open = false;
+        if (wr.d.tip <= 0) return;
+        // The blade's direction: the middle of its outer part.
+        Vec3 s = {0, 0, 0};
+        for (const Vec3& q : wr.perps)
+            if (lenv(q) >= 0.8 * wr.d.tip) s = {s.x + q.x, s.y + q.y, s.z + q.z};
+        const double n = lenv(s);
+        if (n <= 0) return;
+        wr.d.e1 = {s.x / n, s.y / n, s.z / n};
+        wr.d.inner = std::max(wr.minR, 0.25 * wr.d.tip);
+        wipers->push_back(wr.d);
+    };
     std::ifstream in(file);
     if (!in) return;
     const auto& defs = lightDefs();
@@ -566,12 +632,18 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
                     const Vec3 p = x.point({vt[6 * n], vt[6 * n + 1], vt[6 * n + 2]});
                     return Vec3{p.x + offset.x - cg.x, p.y + offset.y - cg.y, p.z + offset.z - cg.z};
                 };
-                const bool forShell = shell && shell->lod <= 1;
-                const int group = forShell ? shell->group() : -1;
+                // (No snow on the wipers themselves: they move.)
+                const bool forShell = shell && shell->lod <= 1 && !wr.open;
+                const int group = forShell ? shell->group(x) : -1;
                 for (long j = off; j + 2 < off + count; j += 3) {
                     const Vec3 a = vertex(idx[j]), b = vertex(idx[j + 1]), c = vertex(idx[j + 2]);
                     if (a.y > 1e8 || b.y > 1e8 || c.y > 1e8) continue;
                     geo->triangle(a, b, c);
+                    if (wr.open) {
+                        wiperPoint(a);
+                        wiperPoint(b);
+                        wiperPoint(c);
+                    }
                     if (!forShell) continue;
                     // The face as drawn now: facing up (by the model's own
                     // normals; the winding only if it has none), not tiny.
@@ -613,6 +685,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
         if (key == "ANIM_end") {
             if (!anims.empty()) anims.pop_back();
             if (xf.size() > 1) xf.pop_back();
+            endWiper(anims.size());
             continue;
         }
         if (key == "ANIM_trans") {
@@ -632,6 +705,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             ls >> v1 >> v2 >> ref;
             double f = 0;
             if (v2 != v1 && !ref.empty()) f = std::min(std::max((objRef(ref) - v1) / (v2 - v1), 0.0), 1.0);
+            if (v2 != v1) startWiper(xf.back(), {ax, ay, az}, ref, {{v1, r1}, {v2, r2}}, anims.size());
             xf.back() = xf.back().then(Xf::rotate({ax, ay, az}, lerpD(r1, r2, f)));
             continue;
         }
@@ -660,6 +734,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
             continue;
         }
         if (key == "ANIM_rotate_end") {
+            startWiper(xf.back(), rotAxis, keyRef, rotKeys, anims.size());
             xf.back() = xf.back().then(Xf::rotate(rotAxis, keyed(rotKeys, objRef(keyRef), lerpD)));
             continue;
         }
@@ -757,7 +832,7 @@ void readObj(const fs::path& file, const Vec3& offset, const Vec3& cg, std::vect
 
 // ------------------------------------------------------------- snow shell
 
-const int kShellFormat = 1;  // change when the shell files change, so old ones aren't reused
+const int kShellFormat = 2;  // change when the shell files change, so old ones aren't reused
 const int kShellBuckets = 8; // coverage steps
 
 // Smooth value noise, about 1.5 m across: where snow lies first.
@@ -798,19 +873,111 @@ bool shellKeeps(const ShellTri& t, const Grid& g, double minUp, double minArea)
     return t.centre.y >= g.top(i, k) - (0.12 + 0.5 * slope);
 }
 
+// Which windshield cell a point on the glass is in (see kWsCells): in the
+// strip of a wiper's sweep it lies in, or that wiper's unwiped cell when it
+// is near a wiper (within 0.3 m of the plane the blade sweeps, out to 0.5 m
+// past its reach) but outside the sweep; -1 when not near a wiper.
+int windshieldCell(const Vec3& c, const std::vector<WiperDef>& ws)
+{
+    int best = -1;
+    double bestR = 1e9;
+    for (size_t w = 0; w < ws.size(); ++w) {
+        const WiperDef& d = ws[w];
+        const Vec3 q = subv(c, d.pivot);
+        const double h = dotv(q, d.axis);
+        if (std::fabs(h) > 0.3) continue;
+        const Vec3 perp = {q.x - d.axis.x * h, q.y - d.axis.y * h, q.z - d.axis.z * h};
+        const double r = lenv(perp);
+        if (r > d.tip + 0.5) continue;
+        // The blade at angle A points along e1 turned by A - a0 about the axis.
+        const Vec3 e2 = {d.axis.y * d.e1.z - d.axis.z * d.e1.y, d.axis.z * d.e1.x - d.axis.x * d.e1.z,
+                         d.axis.x * d.e1.y - d.axis.y * d.e1.x};
+        double a = d.a0 + std::atan2(dotv(perp, e2), dotv(perp, d.e1)) * 180 / kPi;
+        const double mid = 0.5 * (d.aMin + d.aMax);
+        while (a > mid + 180) a -= 360;
+        while (a < mid - 180) a += 360;
+        if (r >= d.inner && r <= d.tip && a >= d.aMin && a <= d.aMax) {
+            const int bin = std::min(kWiperStrips - 1, static_cast<int>((a - d.aMin) / std::max(d.aMax - d.aMin, 1e-6) *
+                                                                         kWiperStrips));
+            return static_cast<int>(w) * kWsCellsPerWiper + std::max(bin, 0);
+        }
+        if (r < bestR) {
+            bestR = r;
+            best = static_cast<int>(w) * kWsCellsPerWiper + kWiperStrips;
+        }
+    }
+    return best;
+}
+
 // Writes one object's shell OBJ: its kept faces, lifted thick along their
 // normals, inside the object's own animation blocks; each face shows once
 // the coverage dataref reaches its threshold (flat tops first, patchy by
 // the noise). Faces at the front facing forward (the nose and windscreen)
-// are hidden in cockpit and cabin views (inside dataref). Returns the faces written.
+// are hidden in cockpit and cabin views (inside dataref). Faces on the
+// windshield by a wiper are cut into pieces of about 12 cm, each shown by
+// its cell's dataref (xpparticles/shell/wsN, wiped clear at run time), from
+// both sides (seen from the cockpit too). Returns the faces written.
 long writeShellObj(const ShellObj& so, const Grid& g, const ShellOptions& o, double minArea, double frontZ,
-                   double frontLen, double halfWidth, const fs::path& path)
+                   double frontLen, double halfWidth, const std::vector<WiperDef>& wipers, const fs::path& path)
 {
-    std::vector<std::vector<std::pair<int, int>>> byGroup(static_cast<size_t>(so.groups)); // (tri, bucket*2+hide)
+    // Per group: (face, or -1 - piece, key). Key: bucket*2 + hide, or for
+    // the windshield 1000 + cell*kShellBuckets + bucket.
+    std::vector<std::vector<std::pair<int, int>>> byGroup(static_cast<size_t>(so.groups));
+    struct Piece {
+        float v[3][6]; // x y z nx ny nz, object frame
+    };
+    std::vector<Piece> pieces;
     long kept = 0;
+    auto lerp6 = [](const float* a, const float* b, const float* c, double u, double v, float* out) {
+        for (int q = 0; q < 6; ++q) out[q] = static_cast<float>(a[q] + (b[q] - a[q]) * u + (c[q] - a[q]) * v);
+    };
     for (size_t i = 0; i < so.tris.size(); ++i) {
         const ShellTri& t = so.tris[i];
-        if (t.group < 0 || !shellKeeps(t, g, o.minUp, minArea)) continue;
+        if (t.group < 0) continue;
+        // On the windshield: steeper glass too, and never left out for size.
+        if (!wipers.empty() && windshieldCell(t.centre, wipers) >= 0 &&
+            shellKeeps(t, g, std::min(o.minUp, 0.25), 0)) {
+            const float* a = &so.vt[static_cast<size_t>(6 * t.v[0])];
+            const float* b = &so.vt[static_cast<size_t>(6 * t.v[1])];
+            const float* c = &so.vt[static_cast<size_t>(6 * t.v[2])];
+            auto edge = [](const float* p, const float* q) {
+                return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+            };
+            const double longest = std::max({edge(a, b), edge(b, c), edge(c, a)});
+            const int n = std::min(24, std::max(1, static_cast<int>(std::ceil(longest / 0.12))));
+            const Xf& x = so.groupXf[static_cast<size_t>(t.group)];
+            for (int u = 0; u < n; ++u)
+                for (int v = 0; v + u < n; ++v)
+                    for (int up = 0; up < 2; ++up) {
+                        if (up == 1 && u + v + 1 >= n) continue;
+                        // Corners in steps of 1/n along a->b (u) and a->c (v).
+                        const int cu[2][3] = {{u, u + 1, u}, {u + 1, u + 1, u}};
+                        const int cv[2][3] = {{v, v, v + 1}, {v, v + 1, v + 1}};
+                        Piece pc;
+                        for (int q = 0; q < 3; ++q)
+                            lerp6(a, b, c, static_cast<double>(cu[up][q]) / n, static_cast<double>(cv[up][q]) / n, pc.v[q]);
+                        const Vec3 local = {(pc.v[0][0] + pc.v[1][0] + pc.v[2][0]) / 3.0,
+                                            (pc.v[0][1] + pc.v[1][1] + pc.v[2][1]) / 3.0,
+                                            (pc.v[0][2] + pc.v[1][2] + pc.v[2][2]) / 3.0};
+                        const Vec3 p = x.point(local);
+                        const Vec3 centre = {p.x + so.offset.x, p.y + so.offset.y, p.z + so.offset.z};
+                        int cell = windshieldCell(centre, wipers);
+                        if (cell < 0) {
+                            // A piece farther out on the glass: its wiper's unwiped cell.
+                            cell = windshieldCell(t.centre, wipers);
+                            cell = cell / kWsCellsPerWiper * kWsCellsPerWiper + kWiperStrips;
+                        }
+                        // Lumpy at about 25 cm, so it builds and wipes unevenly.
+                        const double th = std::min(0.05 + 0.5 * noise3({centre.x * 6, centre.y * 6, centre.z * 6}), 0.97);
+                        const int bucket = std::min(kShellBuckets - 1, static_cast<int>(th * kShellBuckets));
+                        pieces.push_back(pc);
+                        byGroup[static_cast<size_t>(t.group)].push_back(
+                            {-static_cast<int>(pieces.size()), 1000 + cell * kShellBuckets + bucket});
+                    }
+            ++kept;
+            continue;
+        }
+        if (!shellKeeps(t, g, o.minUp, minArea)) continue;
         const double steep = clampUnit((1.0 - t.ny) / std::max(1.0 - o.minUp, 0.05));
         const double th = std::min(std::max(0.04 + 0.5 * steep + 0.4 * (noise3(t.centre) - 0.5) + 0.2 * steep * steep, 0.02), 0.97);
         const int bucket = std::min(kShellBuckets - 1, static_cast<int>(th * kShellBuckets));
@@ -834,9 +1001,7 @@ long writeShellObj(const ShellObj& so, const Grid& g, const ShellOptions& o, dou
     std::ostringstream cmds;
     cmds.setf(std::ios::fixed);
     cmds.precision(4);
-    auto vertex = [&](int v) {
-        if (remap[static_cast<size_t>(v)] >= 0) return remap[static_cast<size_t>(v)];
-        const float* s = &so.vt[static_cast<size_t>(6 * v)];
+    auto push = [&](const float* s) {
         double nx = s[3], ny = s[4], nz = s[5];
         const double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
         if (nl < 0.1) {
@@ -853,7 +1018,10 @@ long writeShellObj(const ShellObj& so, const Grid& g, const ShellOptions& o, dou
                               static_cast<float>(nz), static_cast<float>((s[0] + so.offset.x) * 0.5),
                               static_cast<float>((s[2] + so.offset.z) * 0.5)};
         vt.insert(vt.end(), out, out + 8);
-        remap[static_cast<size_t>(v)] = static_cast<int>(vt.size() / 8 - 1);
+        return static_cast<int>(vt.size() / 8 - 1);
+    };
+    auto vertex = [&](int v) {
+        if (remap[static_cast<size_t>(v)] < 0) remap[static_cast<size_t>(v)] = push(&so.vt[static_cast<size_t>(6 * v)]);
         return remap[static_cast<size_t>(v)];
     };
     std::vector<std::pair<int, int>> sorted;
@@ -875,8 +1043,21 @@ long writeShellObj(const ShellObj& so, const Grid& g, const ShellOptions& o, dou
                     const int key = sorted[s].second;
                     const size_t start = idx.size();
                     for (; s < sorted.size() && sorted[s].second == key; ++s) {
-                        const ShellTri& t = so.tris[static_cast<size_t>(sorted[s].first)];
-                        for (int q = 0; q < 3; ++q) idx.push_back(vertex(t.v[q]));
+                        const int f = sorted[s].first;
+                        if (f >= 0) {
+                            const ShellTri& t = so.tris[static_cast<size_t>(f)];
+                            for (int q = 0; q < 3; ++q) idx.push_back(vertex(t.v[q]));
+                        } else {
+                            const Piece& pc = pieces[static_cast<size_t>(-f - 1)];
+                            for (int q = 0; q < 3; ++q) idx.push_back(push(pc.v[q]));
+                        }
+                    }
+                    if (key >= 1000) {
+                        const int cell = (key - 1000) / kShellBuckets, bucket = (key - 1000) % kShellBuckets;
+                        cmds << "ATTR_no_cull\nANIM_begin\nANIM_show " << (bucket + 0.5) / kShellBuckets
+                             << " 2 xpparticles/shell/ws" << cell << "\n";
+                        cmds << "TRIS " << start << " " << (idx.size() - start) << "\nANIM_end\nATTR_cull\n";
+                        continue;
                     }
                     const int bucket = key / 2;
                     cmds << "ANIM_begin\nANIM_show " << (bucket + 0.5) / kShellBuckets
@@ -1055,6 +1236,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     scannedShellKey_ = shellKey_;
     beams_.clear();
     drips_.clear();
+    wipers_.clear();
     shellParts_.clear();
     if (!path[0]) return beams_;
     xppLog("Reading the aircraft's lights from %s", path);
@@ -1117,6 +1299,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
     }
 
     std::vector<Found> found, generic;
+    std::vector<WiperDef> allWipers;
     int lines = 0, objs = 0;
     const fs::path dir = acf.parent_path();
     // The 3D model too, for where water drips off (about 2 MB; once per aircraft).
@@ -1138,24 +1321,64 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
             so->offset = {off.x - cg.x, off.y - cg.y, off.z - cg.z};
             shellNames.push_back(o.second);
         }
-        readObj(p, objOff[o.first], cg, found, generic, lines, grid.get(), so);
+        readObj(p, objOff[o.first], cg, found, generic, lines, grid.get(), so, &allWipers);
+    }
+
+    // The fuselage's width and where its nose is (front of the centre strip).
+    double hw = 0;
+    if (grid->tris > 0) findDrips(*grid, hw);
+    int k0 = -1, k1 = -1;
+    {
+        const int c0 = Grid::col(0.0);
+        for (int k = 0; k < Grid::kNz; ++k)
+            if (grid->has(c0, k) || grid->has(c0 - 1, k)) {
+                if (k0 < 0) k0 = k;
+                k1 = k;
+            }
+    }
+    const double frontZ = k0 >= 0 ? Grid::kZ0 + k0 * Grid::kCz : -1e9;
+    const double frontLen = k0 >= 0 ? (k1 - k0 + 1) * Grid::kCz : 0;
+
+    // The windshield wipers: blades 0.3 to 3 m long sweeping at least 20
+    // degrees, at the front of the fuselage (not switch knobs in the
+    // cockpit); one per pivot (LODs repeat them); the longest few, left to right.
+    {
+        std::vector<WiperDef> ws;
+        for (const WiperDef& w : allWipers) {
+            const bool ok = w.tip >= 0.3 && w.tip <= 3 && w.aMax - w.aMin >= 20 && k0 >= 0 &&
+                            w.pivot.z < frontZ + 0.3 * frontLen && std::fabs(w.pivot.x) < hw + 1;
+            if (!ok) continue;
+            bool dup = false;
+            for (WiperDef& k : ws)
+                if (k.ref == w.ref && lenv(subv(k.pivot, w.pivot)) < 0.3) {
+                    if (w.tip > k.tip) k = w;
+                    dup = true;
+                }
+            if (!dup) ws.push_back(w);
+        }
+        std::stable_sort(ws.begin(), ws.end(), [](const WiperDef& a, const WiperDef& b) { return a.tip > b.tip; });
+        if (static_cast<int>(ws.size()) > kMaxWipers) ws.resize(kMaxWipers);
+        std::stable_sort(ws.begin(), ws.end(), [](const WiperDef& a, const WiperDef& b) { return a.pivot.x < b.pivot.x; });
+        wipers_ = ws;
+        xppLog("Windshield wipers: %d found (%d wiper animation(s) in the model)", static_cast<int>(wipers_.size()),
+               static_cast<int>(allWipers.size()));
+        for (size_t i = 0; i < wipers_.size(); ++i) {
+            const WiperDef& w = wipers_[i];
+            xppLog("  wiper %d: pivot %.2f m right, %.2f m up, %.2f m ahead of the CG, axis %.2f %.2f %.2f, reach "
+                   "%.2f..%.2f m, sweeps %.0f..%.0f deg (now %.0f), on %s",
+                   static_cast<int>(i), w.pivot.x, w.pivot.y, -w.pivot.z, w.axis.x, w.axis.y, w.axis.z, w.inner, w.tip,
+                   w.aMin, w.aMax, wiperAngle(w), w.ref.c_str());
+        }
+        if (wipers_.empty() && !allWipers.empty())
+            for (const WiperDef& w : allWipers)
+                xppLog("  (left out: %s at %.2f m ahead of the CG, reach %.2f m, sweep %.0f deg)", w.ref.c_str(),
+                       -w.pivot.z, w.tip, w.aMax - w.aMin);
     }
 
     // The snow shell: the faces open to the sky, at most maxTris of them
     // (the biggest), one OBJ per object.
     if (buildShell) {
         try {
-            double hw = 0;
-            findDrips(*grid, hw); // (for the fuselage's width)
-            int k0 = -1, k1 = -1;
-            const int c0 = Grid::col(0.0);
-            for (int k = 0; k < Grid::kNz; ++k)
-                if (grid->has(c0, k) || grid->has(c0 - 1, k)) {
-                    if (k0 < 0) k0 = k;
-                    k1 = k;
-                }
-            const double frontZ = k0 >= 0 ? Grid::kZ0 + k0 * Grid::kCz : -1e9;
-            const double frontLen = k0 >= 0 ? (k1 - k0 + 1) * Grid::kCz : 0;
             std::vector<float> areas;
             for (const ShellObj& so : shellObjs)
                 for (const ShellTri& t : so.tris)
@@ -1172,7 +1395,7 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
                 ShellPart sp;
                 sp.file = "shell_" + shellKey_ + "_" + std::to_string(i) + ".obj";
                 sp.offset = shellObjs[i].offset;
-                sp.tris = writeShellObj(shellObjs[i], *grid, shellOpt_, minArea, frontZ, frontLen, hw,
+                sp.tris = writeShellObj(shellObjs[i], *grid, shellOpt_, minArea, frontZ, frontLen, hw, wipers_,
                                         fs::u8path(shellOpt_.dir) / fs::u8path(sp.file));
                 shellObjs[i].vt.clear();
                 if (sp.tris <= 0) continue;
@@ -1197,7 +1420,6 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
 
     // Where water drips off.
     {
-        double hw = 0;
         drips_ = grid->tris > 0 ? findDrips(*grid, hw) : std::vector<DripEdge>();
         groundY_ = grid->lowest < 1e8 ? grid->lowest : -2.0;
         const double ms =
@@ -1332,4 +1554,9 @@ const std::vector<AcfBeam>& AircraftLights::scan(int maxBeams, bool force)
         break;
     }
     return beams_;
+}
+
+double AircraftLights::wiperAngle(const WiperDef& w)
+{
+    return wiperKeyed(w, objRef(w.ref));
 }

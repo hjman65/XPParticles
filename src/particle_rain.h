@@ -114,6 +114,13 @@ private:
     double shellCover_ = 0;
     bool shellInit_ = false;
     int loggedCover_ = -1;
+    // Snow on the windshield, per cell (see kWsCells), and where each wiper
+    // was last frame (deg).
+    double wsAmount_[kWsCells] = {};
+    double wsPrevA_[kMaxWipers] = {};
+    bool wsHavePrev_ = false;
+    bool wsMoved_[kMaxWipers] = {}; // logged once each
+    void updateWindshield(const FrameState& f, const Params& p);
     void loadShell(const std::string& dir, const Params& p);
     void unloadShell();
     void updateShell(const FrameState& f, const Params& p);

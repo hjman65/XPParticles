@@ -53,6 +53,27 @@ struct DripEdge {
     bool belly = false;
 };
 
+// A windshield wiper, from the aircraft's OBJ animation (an ANIM_rotate on
+// a dataref named like "wiper"): it clears the snow on the glass it sweeps.
+// Aircraft frame relative to the CG (x right, y up, z aft, m).
+struct WiperDef {
+    Vec3 pivot, axis;      // the blade turns about axis through pivot
+    Vec3 e1;               // unit: from the pivot toward the blade tip, at angle a0
+    double tip = 0, inner = 0; // the blade's reach from the pivot (m)
+    double a0 = 0;         // the animation's angle when read (deg)
+    int sign = 1;          // +1: the angle grows toward axis x e1
+    double aMin = 0, aMax = 0; // the animation's angles at its ends (deg)
+    std::string ref;       // its dataref (may have [index])
+    std::vector<std::pair<double, double>> keys; // dataref value -> angle (deg)
+};
+
+// The windshield snow: per wiper, 16 strips across its sweep, then one for
+// the glass it doesn't reach.
+const int kWiperStrips = 16;
+const int kWsCellsPerWiper = kWiperStrips + 1;
+const int kMaxWipers = 3;
+const int kWsCells = kMaxWipers * kWsCellsPerWiper;
+
 // The snow shell: a copy of the aircraft's upward-facing outer surfaces,
 // lifted a little, written as one OBJ per aircraft object with the same
 // animations (so it follows flaps, wing flex and the like).
@@ -77,6 +98,9 @@ public:
     void setShell(const ShellOptions& o) { shellOpt_ = o; }
     const std::vector<ShellPart>& shellParts() const { return shellParts_; }
     const std::string& shellKey() const { return shellKey_; } // changes with the aircraft and the options
+    // The windshield wipers found (at most kMaxWipers), and a wiper's angle now (deg).
+    const std::vector<WiperDef>& wipers() const { return wipers_; }
+    static double wiperAngle(const WiperDef& w);
 
     // From the last scan: where water drips off the aircraft, strongest
     // first, and the height of the model's lowest point (its wheels: the
@@ -103,4 +127,5 @@ private:
     ShellOptions shellOpt_;
     std::vector<ShellPart> shellParts_;
     std::string shellKey_, scannedShellKey_;
+    std::vector<WiperDef> wipers_;
 };
