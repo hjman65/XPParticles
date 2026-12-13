@@ -7,3 +7,9 @@
 
 // Writes the report to reportPath and returns true on success.
 bool runSurvey(const std::string& reportPath);
+
+// Writes what X-Plane knows about snow on the ground around the aircraft
+// (its weather's snow cover on a grid, the nearest METAR, the weather source
+// and date, its snow settings). Call it from a flight loop: X-Plane's
+// weather queries aren't meant for other callbacks.
+bool writeSnowReport(const std::string& reportPath);

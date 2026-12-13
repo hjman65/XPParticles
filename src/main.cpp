@@ -120,8 +120,17 @@ void updateMenuChecks()
 
 enum MenuItem {
     kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuAttach, kMenuShell,
-    kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey, kMenuUpdate
+    kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey, kMenuUpdate, kMenuSnowReport
 };
+
+XPLMFlightLoopID gSnowReportLoop = nullptr;
+
+float snowReportLoop(float, float, int, void*)
+{
+    const char sep = gIniPath.find('\\') != std::string::npos ? '\\' : '/';
+    writeSnowReport(parentDir(gIniPath) + sep + "XPParticles_snow.txt");
+    return 0; // once
+}
 
 void menuHandler(void*, void* itemRef)
 {
@@ -165,6 +174,14 @@ void menuHandler(void*, void* itemRef)
         runSurvey(parentDir(gIniPath) + sep + "XPParticles_survey.txt");
         return;
     }
+    case kMenuSnowReport:
+        // From the next flight loop: X-Plane's weather queries belong there.
+        if (!gSnowReportLoop) {
+            XPLMCreateFlightLoop_t fl = {sizeof(fl), xplm_FlightLoop_Phase_BeforeFlightModel, snowReportLoop, nullptr};
+            gSnowReportLoop = XPLMCreateFlightLoop(&fl);
+        }
+        XPLMScheduleFlightLoop(gSnowReportLoop, -1.0f, 1);
+        return;
     case kMenuReloadPlugin:
         if (gHost) gHost->requestReload();
         return; // this code is about to be unloaded
@@ -198,6 +215,7 @@ void createMenu()
     add("Reload settings", kMenuReload);
     add("Save settings", kMenuSave);
     add("Write X-Plane survey (XPParticles_survey.txt)", kMenuSurvey);
+    add("Write snow report (XPParticles_snow.txt)", kMenuSnowReport);
     if (gHost) {
         XPLMAppendMenuSeparator(gMenu);
         add("Reload plugin (load a new XPParticles_core)", kMenuReloadPlugin);
@@ -384,6 +402,8 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
 
 PLUGIN_API void XPluginStop(void)
 {
+    if (gSnowReportLoop) XPLMDestroyFlightLoop(gSnowReportLoop);
+    gSnowReportLoop = nullptr;
     XPLMUnregisterFlightLoopCallback(updaterLoop, nullptr);
     updater::shutdown();
     gParticles.unregisterDatarefs();

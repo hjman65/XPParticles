@@ -119,6 +119,11 @@ size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
 - **Write X-Plane survey** writes `XPParticles_survey.txt` next to the ini: X-Plane's
   own rain settings (`sim/private/controls/rain/...`) with their values, and the
   particle system (`.pss`) files X-Plane ships. Used for development.
+- **Write snow report** writes `XPParticles_snow.txt` next to the ini: the snow
+  X-Plane's weather has on the ground around the aircraft (a grid about 80 km
+  across, with terrain heights), the nearest airport's METAR, the weather source
+  and sim date, and X-Plane's snow settings. For finding out why there is or
+  isn't snow on the ground.
 
 Useful knobs:
 
