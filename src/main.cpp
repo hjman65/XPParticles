@@ -135,7 +135,8 @@ float snowReportLoop(float, float, int, void*)
     return 0; // once
 }
 
-int gReloadIn = 0; // frames until the plugin reloads (see wantReload); 0 = none wanted
+bool gReloading = false;  // the particles are gone, the plugin reloads soon (see wantReload)
+double gReloadAt = 0;     // when (XPLMGetElapsedTime)
 
 // Sets X-Plane's weather, and the plugin to follow it.
 void testWeather(bool snow, float amount)
@@ -154,7 +155,7 @@ float statusLoop(float, float, int, void*)
     static std::string shown;
     weather_test::poll();
     // (A weather test sets the visibility itself; forced snow isn't X-Plane's weather.)
-    if (!weather_test::active() && gReloadIn == 0) {
+    if (!weather_test::active() && !gReloading) {
         const FrameState& f = gSim.frame();
         snow_haze::update(gSettings.p.force_precip >= 0 ? 0.0f : f.precip * f.snowMix, gSettings.p);
     }
@@ -166,21 +167,21 @@ float statusLoop(float, float, int, void*)
     return 0.5f;
 }
 
-// Before the core is reloaded: the particles go first, and X-Plane gets a
-// moment to finish with them. Removing them and unloading this code in the
-// same frame is a likely cause of the crash updating v0.8.11 to v0.8.12.
+// Before the core is reloaded: the particles go first, and the flakes still in
+// the air get time to end (they live 3 s at most by default).
 void wantReload()
 {
-    if (!gHost || gReloadIn > 0) return;
+    if (!gHost || gReloading) return;
     xppLog("Reloading the plugin: removing the particles first");
     gParticles.stop();
     snow_haze::release();
-    gReloadIn = 90;
+    gReloading = true;
+    gReloadAt = XPLMGetElapsedTime() + 5;
 }
 
 void menuHandler(void*, void* itemRef)
 {
-    if (gReloadIn > 0) return; // about to reload
+    if (gReloading) return; // about to reload
     Params& p = gSettings.p;
     switch (static_cast<int>(reinterpret_cast<intptr_t>(itemRef))) {
     case kMenuEnabled: p.enabled = p.enabled != 0 ? 0.0f : 1.0f; break;
@@ -222,7 +223,11 @@ void menuHandler(void*, void* itemRef)
         if (gEnabled) gParticles.start(parentDir(gIniPath), gSettings.p, true);
         break;
     }
-    case kMenuSave: gSettings.save(gIniPath); break;
+    case kMenuSave:
+        // A new version's XPParticles.ini is in place: don't write this one's over it.
+        if (updater::installed()) xppLog("Settings NOT saved: an update is waiting; load it first (Plugins > XPParticles)");
+        else gSettings.save(gIniPath);
+        break;
     case kMenuSurvey: {
         const char sep = gIniPath.find('\\') != std::string::npos ? '\\' : '/';
         runSurvey(parentDir(gIniPath) + sep + "XPParticles_survey.txt");
@@ -240,7 +245,8 @@ void menuHandler(void*, void* itemRef)
         wantReload();
         return;
     case kMenuUpdate:
-        updater::click();
+        if (updater::installed()) wantReload();
+        else updater::click();
         return;
     default: break;
     }
@@ -395,13 +401,13 @@ int gStartIn = 0;
 // Moves the particle rain with the camera, every frame.
 float particleLoop(float, float, int, void*)
 {
-    if (gReloadIn > 0) {
-        if (--gReloadIn == 0) {
-            gHost->requestReload(); // after this callback returns
-            return 0;
-        }
-        return -1.0f;
+    if (gReloading) {
+        if (XPLMGetElapsedTime() < gReloadAt) return -1.0f;
+        gHost->requestReload(); // after this callback returns
+        return 0;
     }
+    // Where a crash after a reload happened shows in Log.txt.
+    if (gStartIn == 119 || gStartIn == 60) xppLog("Frame %d since the start", 121 - gStartIn);
     if (gStartIn > 0 && --gStartIn == 0) {
         xppLog("The sim is running: loading the particles");
         gParticles.start(parentDir(gIniPath), gSettings.p, false);
@@ -412,7 +418,7 @@ float particleLoop(float, float, int, void*)
     return -1.0f;
 }
 
-// The updater's news, its menu item, and the reload once a new core is in place.
+// The updater's news and its menu item.
 float updaterLoop(float, float, int, void*)
 {
     static bool checked = false;
@@ -420,12 +426,8 @@ float updaterLoop(float, float, int, void*)
         checked = true;
         if (gSettings.p.update_check != 0) updater::check(gSettings.p.update_check >= 2);
     }
-    const bool reload = updater::poll();
+    updater::poll();
     if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, updater::menuText().c_str(), 0);
-    if (reload && gHost) {
-        wantReload();
-        return 0;
-    }
     return 0.5f;
 }
 
@@ -490,6 +492,7 @@ PLUGIN_API void XPluginStop(void)
     gOwnedRefs.clear();
     if (gMenu) XPLMDestroyMenu(gMenu);
     gMenu = nullptr;
+    xppLog("Stopped v%s", XPP_VERSION);
 }
 
 PLUGIN_API int XPluginEnable(void)

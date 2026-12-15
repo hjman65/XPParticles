@@ -217,12 +217,16 @@ void unregisterSystem(ParticleRain::System& s)
 
 void ParticleRain::registerDatarefs()
 {
-    for (int i = 0; i < kMainSystems; ++i)
-        registerSystem(main_[i], i == 0 ? std::string("xpparticles/pss/") : "xpparticles/pss" + std::to_string(i + 1) + "/",
+    auto reg = [](System& s, const std::string& prefix) {
+        registerSystem(s, prefix,
                    {"speed", "alpha", "heading", "pitch", "near_side_rate", "near_below_rate", "near_above_rate",
                     "near_w", "near_y0", "near_y1", "near_plug_lo_rate", "near_plug_hi_rate", "near_plug_z",
                     "far_side_rate", "far_below_rate", "far_above_rate", "far_w", "far_y0", "far_y1",
                     "far_plug_lo_rate", "far_plug_hi_rate", "far_plug_z"});
+    };
+    for (int i = 0; i < kMainSystems; ++i)
+        reg(main_[i], i == 0 ? std::string("xpparticles/pss/") : "xpparticles/pss" + std::to_string(i + 1) + "/");
+    for (int i = 0; i < kDistantSystems; ++i) reg(distant_[i], "xpparticles/distant" + std::to_string(i + 1) + "/");
     for (int i = 0; i < kMaxSegments; ++i)
         registerSystem(beams_[i], "xpparticles/beam/" + std::to_string(i) + "/",
                        {"speed", "alpha", "heading", "pitch", "side_rate", "below_rate", "above_rate", "w", "y0", "y1"});
@@ -242,6 +246,7 @@ void ParticleRain::registerDatarefs()
 void ParticleRain::unregisterDatarefs()
 {
     for (System& s : main_) unregisterSystem(s);
+    for (System& s : distant_) unregisterSystem(s);
     for (System& s : beams_) unregisterSystem(s);
     for (System& s : drips_) unregisterSystem(s);
     unregisterSystem(drift_);
@@ -463,15 +468,34 @@ int ParticleRain::mainSystemsFor(const Params& p)
     return static_cast<int>(clampd(std::ceil(most / kMaxParticles), 1, kMainSystems));
 }
 
-std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, int index, std::string& objLines)
+// The distant snow as settings for a main system: its near layer is the
+// middle distance, its far layer the far distance. The flakes are drawn big
+// to show at all out there, so they keep away from the camera in proportion
+// (the far layer twice as far as the middle one).
+Params ParticleRain::distantParams(const Params& in)
+{
+    Params p = in;
+    p.particle_count = std::min(std::max(in.snow_mid_count, 0.0f), static_cast<float>(kDistantSystems * kMaxParticles));
+    p.particle_far_count = std::min(std::max(in.snow_distant_count, 0.0f), static_cast<float>(kDistantSystems * kMaxParticles));
+    p.particle_box_m = std::max(in.snow_mid_box_m, 20.0f);
+    p.particle_far_box_m = std::max(in.snow_distant_box_m, p.particle_box_m * 1.5f);
+    p.particle_width_m = p.particle_length = in.snow_mid_width_m;
+    p.particle_far_width_m = p.particle_far_length = in.snow_distant_width_m;
+    p.particle_alpha = p.particle_far_alpha = in.snow_distant_alpha;
+    p.particle_core_m = std::min(0.22f * p.particle_box_m, 220.0f * in.snow_mid_width_m);
+    return p;
+}
+
+std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, const System& sys, int share,
+                                     std::string& objLines)
 {
     // Snow: round dots facing you, not streaks along the motion.
     const std::string mode = snow_ ? std::string("BILLBOARD") : billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
-    const double nearCount = std::max(p.particle_count, 0.0f) / mainUsed_,
-                 farCount = std::max(p.particle_far_count, 0.0f) / mainUsed_;
+    const double nearCount = std::max(p.particle_count, 0.0f) / share,
+                 farCount = std::max(p.particle_far_count, 0.0f) / share;
     const double lit = clampd(p.particle_lit, 0, 1);
     // Rain is clear: greyish, and by default added as light rather than painted over the scene.
     const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
@@ -484,7 +508,7 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, in
 
     std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
     // Dataref order per layer for layerEmitters; see registerDatarefs.
-    const std::vector<std::string>& n = main_[index].refNames;
+    const std::vector<std::string>& n = sys.refNames;
     auto refsFor = [&](int base) {
         return std::vector<std::string>{n[base],     n[base + 1], n[base + 2], n[base + 3], n[base + 4],
                                         n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch],
@@ -783,6 +807,12 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     // tuned with these counts: heavy rain now has more around you.
     mainDensity_ = clampd(p.particle_count, 0, snow_ ? 12000 : 16000) / std::pow(2 * nearBox, 3.0);
     mainUsed_ = mainSystemsFor(p);
+    distantUsed_ = 0;
+    if (snow_) {
+        const Params d = distantParams(p);
+        const double most = std::max(d.particle_count, d.particle_far_count);
+        distantUsed_ = static_cast<int>(clampd(std::ceil(most / kMaxParticles), 0, kDistantSystems));
+    }
     nearBox_ = nearBox;
     {
         const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
@@ -935,12 +965,22 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
 
     for (int i = 0; i < mainUsed_; ++i) {
         std::string objLines;
-        const std::string mainPss = mainSystem(tex, p, i, objLines);
+        const std::string mainPss = mainSystem(tex, p, main_[i], mainUsed_, objLines);
         const bool ok = load(main_[i], dir, gen + "_main" + (i ? std::to_string(i + 1) : std::string()), mainPss, objLines);
         if (!ok && i == 0) return;
     }
     xppLog("Main %s: up to %.0f near and %.0f far, in %d system(s)", snow_ ? "snow" : "rain", p.particle_count,
            p.particle_far_count, mainUsed_);
+    if (distantUsed_ > 0) {
+        const Params d = distantParams(p);
+        for (int i = 0; i < distantUsed_; ++i) {
+            std::string objLines;
+            const std::string pss = mainSystem(tex, d, distant_[i], distantUsed_, objLines);
+            load(distant_[i], dir, gen + "_distant" + std::to_string(i + 1), pss, objLines);
+        }
+        xppLog("Distant snow: up to %.0f flakes to %.0f m and %.0f to %.0f m, in %d system(s)", d.particle_count,
+               d.particle_box_m, d.particle_far_count, d.particle_far_box_m, distantUsed_);
+    }
     int beamsLoaded = 0;
     for (size_t i = 0; i < segments_.size(); ++i) {
         std::string lines;
@@ -1120,6 +1160,7 @@ void ParticleRain::stop(bool keepShell)
     }
     markerPath_.clear();
     for (System& s : main_) unload(s);
+    for (System& s : distant_) unload(s);
     for (System& s : beams_) unload(s);
     for (System& s : drips_) unload(s);
     unload(drift_);
@@ -1336,8 +1377,8 @@ void setAim(float* v, const BoxFrame& b, const Vec3& u)
 // way the rain moves past the camera, around the camera and, in cockpit and
 // cabin views, around the fuselage, so no drop starts where it would pass
 // you or fall inside the aircraft.
-void ParticleRain::updateMain(System& s, const FrameState& f, const Params& p, const Vec3& u, float rateScale,
-                              float look)
+void ParticleRain::updateMain(System& s, int share, const FrameState& f, const Params& p, const Vec3& u,
+                              float rateScale, float look, double agl)
 {
     if (!s.inst) return;
     float* v = s.values.data();
@@ -1357,6 +1398,13 @@ void ParticleRain::updateMain(System& s, const FrameState& f, const Params& p, c
     double sy = dot(f.look, b.Y) * reach, sz = dot(f.look, b.Z) * reach;
     const double speed = len(f.cameraVel);
     if (speed > 1.0) sz += dot(f.cameraVel, b.Z) * reach / speed;
+    const bool distant = agl >= 0;
+    if (distant) {
+        // Near the ground half of these big boxes would be below it: move them up.
+        const double lift = clampd(nearB - agl, 0, reach);
+        sy = clampd(sy + b.Y.y * lift, -reach, reach);
+        sz += b.Z.y * lift;
+    }
     sz = clampd(sz, -reach, reach);
     Vec3 origin = add(f.camera, add(scale(b.Y, sy), scale(b.Z, sz)));
     // The camera, relative to the origin, is at x = 0, y = -sy.
@@ -1373,6 +1421,11 @@ void ParticleRain::updateMain(System& s, const FrameState& f, const Params& p, c
         w = std::max(0.5 * (o.xmax - o.xmin), std::fabs(cx) + 0.5);
         y0 = std::min(o.ymin, -sy - 0.5);
         y1 = std::max(o.ymax, -sy + 0.5);
+        if (distant) { // but its big flakes keep their distance in here too
+            w = std::max(w, std::fabs(cx) + c);
+            y0 = std::min(y0, -sy - c);
+            y1 = std::max(y1, -sy + c);
+        }
         // Snowflakes leave up to snow_flutter_deg off the box's z (rain only
         // 9 deg, which the hole needs no room for): widen the hole by how far
         // a flake can stray sideways in its life, or through the box.
@@ -1395,13 +1448,13 @@ void ParticleRain::updateMain(System& s, const FrameState& f, const Params& p, c
     }
 
     // This system's share.
-    const double nearCount = clampd(p.particle_count / mainUsed_, 0, kMaxParticles);
-    const double farCount = clampd(p.particle_far_count / mainUsed_, 0, kMaxParticles);
+    const double nearCount = clampd(p.particle_count / share, 0, kMaxParticles);
+    const double farCount = clampd(p.particle_far_count / share, 0, kMaxParticles);
     // X-Plane starts each frame's drops at the same spots in the box, so drops
     // fell one after another down the same lines. A random shift every frame
     // scatters them; the hole moves with the camera's spot and widens by the
     // sideways shift, so nothing passes through the camera.
-    const double jx = jitter(std::min(1.5, 0.15 * nearB)), jy = jitter(0.25 * nearB), jz = jitter(0.25 * nearB);
+    const double jx = jitter(distant ? 0.1 * nearB : std::min(1.5, 0.15 * nearB)), jy = jitter(0.25 * nearB), jz = jitter(0.25 * nearB);
     origin = add(origin, add(scale(b.X, jx), add(scale(b.Y, jy), scale(b.Z, jz))));
     w += std::fabs(jx);
     y0 -= jy;
@@ -1573,7 +1626,8 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         else
             std::snprintf(text, sizeof(text), "Now: %s %s (X-Plane %.2f), %.0f%% of full, ~%.0f particles", names[band],
                           snow_ ? "snow" : "rain", precip, 100 * amount,
-                          amount * (std::max(p.particle_count, 0.0f) + std::max(p.particle_far_count, 0.0f)));
+                          amount * (std::max(p.particle_count, 0.0f) + std::max(p.particle_far_count, 0.0f) +
+                                    (distantUsed_ > 0 ? std::max(p.snow_mid_count, 0.0f) + std::max(p.snow_distant_count, 0.0f) : 0.0f)));
         status_ = text;
         if (band != loggedBand_) {
             loggedBand_ = band;
@@ -1645,7 +1699,14 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
 
     // --- Main rain: lit by the sky; at night only particle_night_visibility
     // of it shows (X-Plane does not light particles with lamps).
-    for (int i = 0; i < mainUsed_; ++i) updateMain(main_[i], f, p, u, amount / life, look);
+    for (int i = 0; i < mainUsed_; ++i) updateMain(main_[i], mainUsed_, f, p, u, amount / life, look);
+    if (distantUsed_ > 0) {
+        const Params d = distantParams(p);
+        if (!agl_) agl_ = XPLMFindDataRef("sim/flightmodel/position/y_agl");
+        // The camera's height above the ground, taking it as level from the aircraft.
+        const double agl = std::max(0.0, (agl_ ? XPLMGetDataf(agl_) : 0.0f) + f.camera.y - f.acfPos.y);
+        for (int i = 0; i < distantUsed_; ++i) updateMain(distant_[i], distantUsed_, f, d, u, amount / life, look, agl);
+    }
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.

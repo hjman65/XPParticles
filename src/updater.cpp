@@ -40,7 +40,6 @@ enum State { kIdle, kChecking, kUpToDate, kAvailable, kDownloading, kInstalled, 
 std::string gPluginDir, gPlatformDir;
 std::thread gThread;
 std::atomic<int> gState{kIdle};
-std::atomic<bool> gReloadWanted{false};
 std::mutex gMutex; // guards the strings below
 std::string gLatest; // newest release's tag, e.g. v0.8.6
 std::string gError;
@@ -74,9 +73,21 @@ std::wstring wide(const std::string& s)
     return w;
 }
 
+// Keeps winhttp.dll loaded until X-Plane ends. Its worker threads can outlive
+// our last request; if reloading the core unloads the DLL (the core may be its
+// only user) while one still runs, X-Plane crashes. Both known crashes after an
+// update (to v0.8.12 and v0.8.14) came right after such a reload.
+void pinWinHttp()
+{
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"winhttp.dll", &m))
+        news("Update: could not keep winhttp.dll loaded (Windows error " + std::to_string(GetLastError()) + ")");
+}
+
 // Follows redirects (release files are served from another host).
 bool httpGet(const std::string& url, const wchar_t* accept, std::string& body, std::string& err)
 {
+    pinWinHttp();
     const std::wstring wurl = wide(url);
     URL_COMPONENTS uc = {};
     uc.dwStructSize = sizeof(uc);
@@ -270,9 +281,9 @@ void doInstall()
     if (ec) return fail("could not replace " + coreP.u8string() + ": " + ec.message());
     fs::rename(iniNew, iniP, ec);
     if (ec) return fail("could not replace " + iniP.u8string() + ": " + ec.message());
-    news("Update: " + tag + " installed (your old settings are in XPParticles.ini.bak); reloading the plugin");
+    news("Update: " + tag + " installed (your old settings are in XPParticles.ini.bak). Load it with Plugins > XPParticles > Update, "
+         "or it loads at X-Plane's next start");
     gState = kInstalled;
-    gReloadWanted = true;
 }
 
 void run(void (*fn)(bool), bool arg)
@@ -303,7 +314,7 @@ void install()
     run([](bool) { doInstall(); }, false);
 }
 
-bool poll()
+void poll()
 {
     std::vector<std::string> lines;
     {
@@ -311,11 +322,6 @@ bool poll()
         lines.swap(gNews);
     }
     for (const std::string& l : lines) xppLog("%s", l.c_str());
-    if (gReloadWanted.exchange(false)) {
-        if (gThread.joinable()) gThread.join();
-        return true;
-    }
-    return false;
 }
 
 std::string menuText()
@@ -331,14 +337,17 @@ std::string menuText()
     case kUpToDate: return "Update: v" + std::string(XPP_VERSION) + " is up to date (check again)";
     case kAvailable: return "Update: install " + latest + " now (installed: v" + XPP_VERSION + ")";
     case kDownloading: return "Update: downloading " + latest + "...";
-    case kInstalled: return "Update: " + latest + " installed, reloading...";
+    case kInstalled: return "Update: " + latest + " is ready: click to load it now";
     case kFailed: return "Update failed, see Log.txt (try again)";
     default: return "Update: check GitHub for a new version (v" + std::string(XPP_VERSION) + ")";
     }
 }
 
+bool installed() { return gState == kInstalled; }
+
 void click()
 {
+    if (installed()) return; // waits to be loaded
     if (gState == kAvailable) install();
     else check(false);
 }

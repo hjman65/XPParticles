@@ -119,8 +119,15 @@
     X(snow_light_fall, 0.5f, "The lightest snow falls at this share of snow_fall_mps (1 = always the same)")                                               \
     X(snow_haze, 1.0f, "Falling snow lowers X-Plane's visibility: 0 = off, 1 = except in real weather, 2 = always") \
     X(snow_haze_heavy_sm, 0.25f, "Visibility in the heaviest snow (statute miles); lighter snow leaves more") \
+    X(snow_mid_count, 48000.0f, "Snow, middle distance: flakes in the heaviest snow (max 64000); 0 = none") \
+    X(snow_mid_box_m, 80.0f, "Snow, middle distance: extends this far from the camera (m)")           \
+    X(snow_mid_width_m, 0.08f, "Snow, middle distance: flake size (m)")                                \
+    X(snow_distant_count, 48000.0f, "Snow, far distance: flakes in the heaviest snow (max 64000); 0 = none") \
+    X(snow_distant_box_m, 180.0f, "Snow, far distance: extends this far from the camera (m)")         \
+    X(snow_distant_width_m, 0.16f, "Snow, far distance: flake size (m); bigger so distant flakes show") \
+    X(snow_distant_alpha, 0.19f, "Snow, middle and far distance: flake opacity 0..1")                  \
     X(snow_count, 96000.0f, "Snow, near layer: flakes in the heaviest snow (max 128000)")                    \
-    X(snow_far_count, 128000.0f, "Snow, far layer: flakes in the heaviest snow (max 128000)")                 \
+    X(snow_far_count, 96000.0f, "Snow, far layer: flakes in the heaviest snow (max 128000)")                 \
     X(snow_width_m, 0.015f, "Snow, near layer: flake size (m)")                                         \
     X(snow_far_width_m, 0.04f, "Snow, far layer: flake size (m); bigger so distant flakes show")       \
     X(snow_alpha, 0.35f, "Snow, near layer: flake opacity 0..1")                                       \
