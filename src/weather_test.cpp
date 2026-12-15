@@ -25,11 +25,11 @@ struct Value {
 };
 
 enum {
-    kImmediate, kMode, kRain, kSeaTemp, kVariability, kTemps, kCloudType, kCloudCover, kCloudBase, kCloudTops, kCount
+    kImmediate, kMode, kRain, kSeaTemp, kVariability, kTemps, kCloudType, kCloudCover, kCloudBase, kCloudTops, kVisibility, kCount
 };
 Value gValues[kCount] = {{"update_immediately"}, {"change_mode"}, {"rain_percent"}, {"sealevel_temperature_c"},
                          {"variability_pct"}, {"temperatures_aloft_deg_c"}, {"cloud_type"},
-                         {"cloud_coverage_percent"}, {"cloud_base_msl_m"}, {"cloud_tops_msl_m"}};
+                         {"cloud_coverage_percent"}, {"cloud_base_msl_m"}, {"cloud_tops_msl_m"}, {"visibility_reported_sm"}};
 bool gFound = false, gActive = false;
 double gSetAt = 0;
 double gRegenAt = -1; // when to have X-Plane rebuild its weather; -1 = not wanted
@@ -82,7 +82,7 @@ double number(const char* name)
 
 } // namespace
 
-void set(bool snow, float amount)
+void set(bool snow, float amount, float visibility)
 {
     find();
     if (!gActive)
@@ -113,8 +113,9 @@ void set(bool snow, float amount)
     write(gValues[kCloudBase], {base, tops + 1000, tops + 3000});
     write(gValues[kCloudTops], {tops, tops + 1500, tops + 3500});
     write(gValues[kRain], {amount});
-    xppLog("Weather test: asked X-Plane for %s, rain_percent %.2f, %.0f C on the ground", snow ? "snow" : "rain",
-           amount, field);
+    write(gValues[kVisibility], {visibility});
+    xppLog("Weather test: asked X-Plane for %s, rain_percent %.2f, %.0f C on the ground, visibility %.2f miles",
+           snow ? "snow" : "rain", amount, field, visibility);
     gSetAt = XPLMGetElapsedTime();
     gRegenAt = gSetAt + 0.5;
     gReports = 0;
@@ -131,6 +132,8 @@ void restore()
     gRegenAt = XPLMGetElapsedTime() + 0.5;
     xppLog("Weather test: off, the weather from before is back");
 }
+
+bool active() { return gActive; }
 
 void leave()
 {

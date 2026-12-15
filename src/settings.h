@@ -17,13 +17,13 @@
     X(update_check, 2.0f, "At startup: 0 = don't look for updates; 1 = look and offer in the menu; 2 = install automatically") \
     X(debug_solid, 0.0f, "Test: 1 = draw particles as solid white on top of everything, to check drawing works") \
     X(particle_rain, 1.0f, "1 = rain with X-Plane's own particle system (XP12), 0 = off")                 \
-    X(particle_count, 40000.0f, "Near layer: drops in the heaviest rain (max 64000)")             \
+    X(particle_count, 40000.0f, "Near layer: drops in the heaviest rain (max 128000)")             \
     X(particle_box_m, 10.0f, "Near layer: particles start within this distance of the camera (m)")    \
     X(particle_core_m, 3.0f, "No particles start closer than this to the camera (m)")                 \
     X(particle_width_m, 0.007f, "Near layer: streak width (m); below ~0.006 streaks vanish")           \
     X(particle_length, 0.05f, "Near layer: streak length, roughly seconds of fall (motion blur)")              \
     X(particle_alpha, 0.14f, "Near layer: streak opacity 0..1")                                         \
-    X(particle_far_count, 40000.0f, "Far layer (distant veil): drops in the heaviest rain (max 64000)") \
+    X(particle_far_count, 40000.0f, "Far layer (distant veil): drops in the heaviest rain (max 128000)") \
     X(particle_far_box_m, 35.0f, "Far layer: extends this far from the camera (m)")                   \
     X(particle_far_width_m, 0.022f, "Far layer: streak width (m); wider so distant drops show")        \
     X(particle_far_length, 0.08f, "Far layer: streak length")                                           \
@@ -80,9 +80,12 @@
     X(rain_density_curve, 1.3f, "Drops = X-Plane's precipitation to this power: higher = bigger step from light to heavy rain") \
     X(snow_density_curve, 1.5f, "Flakes = X-Plane's precipitation to this power: higher = bigger step from light to heavy snow") \
     X(rain_light_opacity, 0.45f, "Opacity of the lightest rain, as a share of heavy rain's (0..1)")         \
-    X(snow_fall_mps, 1.0f, "Snowflake fall speed (m/s)")                                               \
-    X(snow_count, 48000.0f, "Snow, near layer: flakes in the heaviest snow (max 64000)")                    \
-    X(snow_far_count, 40000.0f, "Snow, far layer: flakes in the heaviest snow (max 64000)")                 \
+    X(snow_fall_mps, 1.5f, "How fast flakes fall in the heaviest snow (m/s)") \
+    X(snow_light_fall, 0.5f, "The lightest snow falls at this share of snow_fall_mps (1 = always the same)")                                               \
+    X(snow_haze, 1.0f, "Falling snow lowers X-Plane's visibility: 0 = off, 1 = except in real weather, 2 = always") \
+    X(snow_haze_heavy_sm, 0.25f, "Visibility in the heaviest snow (statute miles); lighter snow leaves more") \
+    X(snow_count, 96000.0f, "Snow, near layer: flakes in the heaviest snow (max 128000)")                    \
+    X(snow_far_count, 128000.0f, "Snow, far layer: flakes in the heaviest snow (max 128000)")                 \
     X(snow_width_m, 0.015f, "Snow, near layer: flake size (m)")                                         \
     X(snow_far_width_m, 0.04f, "Snow, far layer: flake size (m); bigger so distant flakes show")       \
     X(snow_alpha, 0.35f, "Snow, near layer: flake opacity 0..1")                                       \

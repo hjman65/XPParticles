@@ -662,7 +662,8 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
             xppLog("Ignoring a crash marker left by another version");
         }
     }
-    if (ours && !retry) {
+    blocked_ = ours && !retry;
+    if (blocked_) {
         xppLog("Particle rain NOT loaded: loading it crashed X-Plane last time. Change the particle settings, "
                "then use Plugins > XPParticles > Reload settings to try again");
         return;
@@ -832,8 +833,8 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
                static_cast<int>(segments_.size()), std::min(total, kBeamTotal));
     }
 
-    marker_ = marker.u8string();
-    framesSinceLoad_ = 0;
+    marker_ = markerPath_ = marker.u8string();
+    framesSinceLoad_ = fallingFrames_ = 0;
 
     for (int i = 0; i < mainUsed_; ++i) {
         std::string objLines;
@@ -862,6 +863,7 @@ void ParticleRain::stop()
         fs::remove(fs::u8path(marker_), ec);
         marker_.clear();
     }
+    markerPath_.clear();
     for (System& s : main_) unload(s);
     for (System& s : beams_) unload(s);
 }
@@ -1226,7 +1228,8 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     }
     if (p.beam_rain != 0) AircraftLights::watch();
     if (!main_[0].inst) {
-        status_ = "Now: particles not loaded (see Log.txt)";
+        status_ = blocked_ ? "Now: off after a crash - click Reload settings to load the particles"
+                           : "Now: particles not loaded (see Log.txt)";
         return;
     }
     const float life = std::max(p.particle_life_s, 0.1f);
@@ -1254,15 +1257,28 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         if (band != loggedBand_) {
             loggedBand_ = band;
             xppLog("Intensity: %s (X-Plane precipitation %.2f): %.0f%% of the drops, %.0f%% opacity, falling %.1f m/s",
-                   names[band], precip, 100 * amount, 100 * look, f.fallSpeed);
+                   names[band], precip, 100 * amount, 100 * look, snow_ ? f.snowFall : f.fallSpeed);
         }
     }
 
     // Running fine for a while (including emitting, if it rains): not a crash.
-    if (!marker_.empty() && ++framesSinceLoad_ > 600 && precip > 0) {
-        std::error_code ec;
-        fs::remove(fs::u8path(marker_), ec);
-        marker_.clear();
+    // Without rain or snow the marker goes too, so X-Plane closing badly much
+    // later isn't blamed on the particles; it is back for their first rain.
+    const int kProven = 600;
+    if (!markerPath_.empty() && fallingFrames_ <= kProven) {
+        ++framesSinceLoad_;
+        if (precip > 0) {
+            if (marker_.empty()) {
+                std::ofstream(fs::u8path(markerPath_)) << "XPParticles v" XPP_VERSION " was starting rain or snow\n";
+                marker_ = markerPath_;
+            }
+            ++fallingFrames_;
+        }
+        if (!marker_.empty() && (precip > 0 ? fallingFrames_ > kProven : framesSinceLoad_ > kProven)) {
+            std::error_code ec;
+            fs::remove(fs::u8path(marker_), ec);
+            marker_.clear();
+        }
     }
 
     // Particle velocity in the world: falling and drifting with the wind,
@@ -1278,8 +1294,8 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     // so the wind is scaled alike to keep the real slant; snow as it is.
     const double windK = std::max(p.wind_scale, 0.0f) *
                          (snow_ ? 1.0 : 1.0 + (std::max(p.rain_fall_mps, 1.0f) / 9.0 - 1.0) * (1.0 - f.snowMix));
-    // Snow falls at snow_fall_mps, however much rain is mixed in.
-    const double fall = snow_ ? std::max(p.snow_fall_mps, 0.1f) : f.fallSpeed;
+    // Snow falls at its own speed, however much rain is mixed in.
+    const double fall = snow_ ? f.snowFall : f.fallSpeed;
     // Flakes leave up to gSpreadDeg off their path: in snow, keep the wind
     // from laying the path so flat that some of them would rise (at least
     // the spread + 5 deg below level). The aircraft's own motion is not

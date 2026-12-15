@@ -7,7 +7,9 @@ namespace weather_test {
 
 // amount: X-Plane's rain_percent, 0..1. The first call remembers the weather
 // there was.
-void set(bool snow, float amount);
+// visibility: statute miles.
+void set(bool snow, float amount, float visibility);
+bool active();
 // Puts the remembered weather back, if a test is on.
 void restore();
 // The plugin stops or reloads: forgets the test and leaves the weather as it
