@@ -4,6 +4,7 @@
 
 #include "XPLMDataAccess.h"
 #include "XPLMProcessing.h"
+#include "XPLMUtilities.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,6 +32,7 @@ Value gValues[kCount] = {{"update_immediately"}, {"change_mode"}, {"rain_percent
                          {"cloud_coverage_percent"}, {"cloud_base_msl_m"}, {"cloud_tops_msl_m"}};
 bool gFound = false, gActive = false;
 double gSetAt = 0;
+double gRegenAt = -1; // when to have X-Plane rebuild its weather; -1 = not wanted
 int gReports = 0;
 
 std::vector<float> read(const Value& v)
@@ -114,6 +116,7 @@ void set(bool snow, float amount)
     xppLog("Weather test: asked X-Plane for %s, rain_percent %.2f, %.0f C on the ground", snow ? "snow" : "rain",
            amount, field);
     gSetAt = XPLMGetElapsedTime();
+    gRegenAt = gSetAt + 0.5;
     gReports = 0;
 }
 
@@ -125,6 +128,7 @@ void restore()
     for (int i = kRain; i < kCount; ++i) write(gValues[i], gValues[i].saved);
     write(gValues[kMode], gValues[kMode].saved);
     write(gValues[kImmediate], gValues[kImmediate].saved);
+    gRegenAt = XPLMGetElapsedTime() + 0.5;
     xppLog("Weather test: off, the weather from before is back");
 }
 
@@ -132,6 +136,16 @@ bool active() { return gActive; }
 
 void poll()
 {
+    // X-Plane eases from one weather to the next, which takes minutes from
+    // heavy to light rain: have it start over with the new weather instead,
+    // a moment after the values are set.
+    if (gRegenAt >= 0 && XPLMGetElapsedTime() >= gRegenAt) {
+        gRegenAt = -1;
+        const XPLMCommandRef c = XPLMFindCommand("sim/operation/regen_weather");
+        if (c) XPLMCommandOnce(c);
+        xppLog("Weather test: %s", c ? "X-Plane rebuilds its weather now (regen_weather)"
+                                     : "this X-Plane has no regen_weather command; the weather changes slowly");
+    }
     static const double when[] = {3, 15, 75}; // s; clouds may take X-Plane a minute
     if (!gActive || gReports >= 3 || XPLMGetElapsedTime() - gSetAt < when[gReports]) return;
     xppLog("Weather test after %.0f s: rain_percent %.2f, rain on the aircraft %.2f, at the camera rain %.2f snow %.2f, "
