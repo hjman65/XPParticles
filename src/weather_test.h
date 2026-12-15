@@ -10,7 +10,9 @@ namespace weather_test {
 void set(bool snow, float amount);
 // Puts the remembered weather back, if a test is on.
 void restore();
-bool active();
+// The plugin stops or reloads: forgets the test and leaves the weather as it
+// is. Changing the weather while unloading may have crashed X-Plane (v0.8.11).
+void leave();
 // Call now and then: logs what X-Plane makes of the test weather.
 void poll();
 

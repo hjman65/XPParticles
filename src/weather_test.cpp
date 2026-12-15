@@ -132,7 +132,13 @@ void restore()
     xppLog("Weather test: off, the weather from before is back");
 }
 
-bool active() { return gActive; }
+void leave()
+{
+    if (gActive)
+        xppLog("Weather test: the plugin is stopping; the test weather stays (change it in X-Plane's weather settings)");
+    gActive = false;
+    gRegenAt = -1;
+}
 
 void poll()
 {
