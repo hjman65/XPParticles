@@ -99,6 +99,10 @@ size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
 
 ## Testing and tuning
 
+- **Falling snow brings a white haze**: it lowers X-Plane's visibility, to about
+  1/4 mile in the heaviest snow (`snow_haze_heavy_sm`), and puts it back when
+  the snow stops. X-Plane's real weather keeps its own reported visibility
+  unless `snow_haze = 2`; `snow_haze = 0` turns this off.
 - **Plugins > XPParticles > Weather test: light / medium / heavy rain or snow**
   sets X-Plane's own weather (an overcast storm cloud, the temperature and how
   hard it rains or snows), so you can compare the levels. Clouds can take up to

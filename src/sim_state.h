@@ -39,6 +39,7 @@ struct SpotLight {
 
 struct FrameState {
     float precip = 0;  // 0..1 precipitation amount
+    float snowFall = 1; // how fast snow this heavy falls (m/s)
     float snowMix = 0; // 0 = rain, 1 = snow
     float fallSpeed = 0;
 

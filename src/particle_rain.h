@@ -90,7 +90,7 @@ private:
     static const int kMaxSegments = 64; // 40 until v0.6.8: with 8 lamps the beams ended ~78 m out
     // The main rain or snow. X-Plane allows ~16000 particles of a kind in one
     // system, so heavy precipitation is split evenly over several.
-    static const int kMainSystems = 4;
+    static const int kMainSystems = 8;
     System main_[kMainSystems];
     int mainUsed_ = 1; // how many the settings need
     static int mainSystemsFor(const Params& p);
@@ -169,4 +169,7 @@ private:
     double loggedWind_ = -1, loggedWindFrom_ = 0; // last wind written to the log
     std::string marker_; // crash-guard file, removed once the rain has run a while
     int framesSinceLoad_ = 0;
+    std::string markerPath_;  // where it goes; "" = nothing loaded
+    int fallingFrames_ = 0;   // frames with rain or snow since loading
+    bool blocked_ = false;    // the crash guard kept the particles from loading
 };

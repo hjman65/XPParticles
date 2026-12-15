@@ -5,6 +5,7 @@
 #include "renderer.h"
 #include "settings.h"
 #include "sim_state.h"
+#include "snow_haze.h"
 #include "survey.h"
 #include "updater.h"
 #include "weather_test.h"
@@ -134,12 +135,17 @@ float snowReportLoop(float, float, int, void*)
     return 0; // once
 }
 
+int gReloadIn = 0; // frames until the plugin reloads (see wantReload); 0 = none wanted
+
 // Sets X-Plane's weather, and the plugin to follow it.
 void testWeather(bool snow, float amount)
 {
     gSettings.p.force_precip = -1;
     gSettings.p.force_snow = -1;
-    weather_test::set(snow, amount);
+    snow_haze::release(); // so the test remembers the weather's own visibility
+    // Rain hides less: 6 miles in light, about 1.5 in heavy rain.
+    const float vis = !snow ? 1.5f / amount : gSettings.p.snow_haze != 0 ? snow_haze::visibility(amount, gSettings.p) : 6.0f;
+    weather_test::set(snow, amount, vis);
 }
 
 // The menu's line on what falls now.
@@ -147,6 +153,11 @@ float statusLoop(float, float, int, void*)
 {
     static std::string shown;
     weather_test::poll();
+    // (A weather test sets the visibility itself; forced snow isn't X-Plane's weather.)
+    if (!weather_test::active() && gReloadIn == 0) {
+        const FrameState& f = gSim.frame();
+        snow_haze::update(gSettings.p.force_precip >= 0 ? 0.0f : f.precip * f.snowMix, gSettings.p);
+    }
     const std::string& s = gParticles.status();
     if (gMenu && gItemStatus >= 0 && s != shown) {
         shown = s;
@@ -158,13 +169,12 @@ float statusLoop(float, float, int, void*)
 // Before the core is reloaded: the particles go first, and X-Plane gets a
 // moment to finish with them. Removing them and unloading this code in the
 // same frame is a likely cause of the crash updating v0.8.11 to v0.8.12.
-int gReloadIn = 0; // frames until the reload; 0 = none wanted
-
 void wantReload()
 {
     if (!gHost || gReloadIn > 0) return;
     xppLog("Reloading the plugin: removing the particles first");
     gParticles.stop();
+    snow_haze::release();
     gReloadIn = 90;
 }
 
@@ -510,6 +520,7 @@ PLUGIN_API void XPluginDisable(void)
     gDrawBefore = gDrawAfter = false;
     XPLMUnregisterFlightLoopCallback(statusLoop, nullptr);
     weather_test::leave();
+    snow_haze::release();
     XPLMUnregisterFlightLoopCallback(drawWatchdog, nullptr);
     XPLMUnregisterFlightLoopCallback(particleLoop, nullptr);
     gParticles.stop();

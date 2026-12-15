@@ -255,7 +255,11 @@ const FrameState& SimState::update(const Params& p)
     // of the heavy-rain speed (real drizzle ~2-3 m/s, heavy rain ~9).
     const float lightFall = clamp01(p.rain_light_fall);
     const float rainFall = p.rain_fall_mps * (lightFall + (1.0f - lightFall) * std::sqrt(f_.precip));
-    f_.fallSpeed = rainFall + (p.snow_fall_mps - rainFall) * f_.snowMix;
+    // Snow hardly changes speed: heavy snow falls a little faster, as its
+    // flakes clump into bigger ones (real flakes: about 1 to 1.5 m/s).
+    const float lightSnow = clamp01(p.snow_light_fall);
+    f_.snowFall = std::max(p.snow_fall_mps * (lightSnow + (1.0f - lightSnow) * f_.precip), 0.1f);
+    f_.fallSpeed = rainFall + (f_.snowFall - rainFall) * f_.snowMix;
 
     // --- Air mass motion: precipitation drifts with the wind and falls.
     f_.wind = {windX_.get(), windY_.get(), windZ_.get()};
