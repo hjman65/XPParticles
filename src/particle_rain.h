@@ -42,6 +42,8 @@ public:
     void update(const FrameState& f, const Params& p);
     // The precipitation turned from rain to snow or back: call start() again.
     bool restartWanted() const { return restartWanted_; }
+    // One line on what falls now, for the menu.
+    const std::string& status() const { return status_; }
 
     // One loaded particle system: its object, instance and the values its
     // emitters read (plugin datarefs, handed to the instance every frame).
@@ -76,14 +78,20 @@ private:
               const std::string& objLines);
     void unload(System& s);
     std::string billboardMode();
-    std::string mainSystem(const std::string& tex, const Params& p, std::string& objLines);
+    std::string mainSystem(const std::string& tex, const Params& p, int index, std::string& objLines);
     std::string beamSystem(const std::string& tex, const Params& p, const Segment& seg, std::string& objLines);
     static void place(System& s, const Vec3& pos, const Vec3& u);
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
-    void updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale);
+    void updateMain(System& s, const FrameState& f, const Params& p, const Vec3& u, float rateScale, float look);
 
     static const int kMaxSegments = 64; // 40 until v0.6.8: with 8 lamps the beams ended ~78 m out
-    System main_;
+    // The main rain or snow. X-Plane allows ~16000 particles of a kind in one
+    // system, so heavy precipitation is split evenly over several.
+    static const int kMainSystems = 4;
+    System main_[kMainSystems];
+    int mainUsed_ = 1; // how many the settings need
+    static int mainSystemsFor(const Params& p);
+    std::string status_ = "Now: starting";
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;
     // The beams: the aircraft's own lights, or else the light_* settings

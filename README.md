@@ -68,6 +68,14 @@ size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
 
 ## Testing and tuning
 
+- **Plugins > XPParticles > Weather test: light / medium / heavy rain or snow**
+  sets X-Plane's own weather (an overcast storm cloud, the temperature and how
+  hard it rains or snows), so you can compare the levels. Clouds can take up to
+  a minute to change. The menu's **Now:** line shows what X-Plane reports and
+  how many particles that gives. **Weather test: off** puts your weather back.
+  `rain_density_curve` and `snow_density_curve` set how big the steps are;
+  `particle_count`, `particle_far_count`, `snow_count` and `snow_far_count`
+  set the amount in the heaviest weather (lower them for a better frame rate).
 - **Plugins > XPParticles > Test: force rain / force snow** shows precipitation
   regardless of the weather. **Follow X-Plane weather** goes back to normal.
 - **Test: solid white particles** draws every particle as solid white on top

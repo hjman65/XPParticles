@@ -67,6 +67,7 @@ add_library(XPParticlesCore MODULE
     src/renderer.cpp
     src/settings.cpp
     src/sim_state.cpp
+    src/weather_test.cpp
     src/survey.cpp
     src/particle_rain.cpp
     src/aircraft_lights.cpp
