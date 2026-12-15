@@ -145,8 +145,22 @@ float statusLoop(float, float, int, void*)
     return 0.5f;
 }
 
+// Before the core is reloaded: the particles go first, and X-Plane gets a
+// moment to finish with them. Removing them and unloading this code in the
+// same frame is a likely cause of the crash updating v0.8.11 to v0.8.12.
+int gReloadIn = 0; // frames until the reload; 0 = none wanted
+
+void wantReload()
+{
+    if (!gHost || gReloadIn > 0) return;
+    xppLog("Reloading the plugin: removing the particles first");
+    gParticles.stop();
+    gReloadIn = 90;
+}
+
 void menuHandler(void*, void* itemRef)
 {
+    if (gReloadIn > 0) return; // about to reload
     Params& p = gSettings.p;
     switch (static_cast<int>(reinterpret_cast<intptr_t>(itemRef))) {
     case kMenuEnabled: p.enabled = p.enabled != 0 ? 0.0f : 1.0f; break;
@@ -191,8 +205,8 @@ void menuHandler(void*, void* itemRef)
         return;
     }
     case kMenuReloadPlugin:
-        if (gHost) gHost->requestReload();
-        return; // this code is about to be unloaded
+        wantReload();
+        return;
     case kMenuUpdate:
         updater::click();
         return;
@@ -346,6 +360,13 @@ int gStartIn = 0;
 // Moves the particle rain with the camera, every frame.
 float particleLoop(float, float, int, void*)
 {
+    if (gReloadIn > 0) {
+        if (--gReloadIn == 0) {
+            gHost->requestReload(); // after this callback returns
+            return 0;
+        }
+        return -1.0f;
+    }
     if (gStartIn > 0 && --gStartIn == 0) {
         xppLog("The sim is running: loading the particles");
         gParticles.start(parentDir(gIniPath), gSettings.p, false);
@@ -367,7 +388,7 @@ float updaterLoop(float, float, int, void*)
     const bool reload = updater::poll();
     if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, updater::menuText().c_str(), 0);
     if (reload && gHost) {
-        gHost->requestReload(); // after this callback returns
+        wantReload();
         return 0;
     }
     return 0.5f;
@@ -461,7 +482,7 @@ PLUGIN_API void XPluginDisable(void)
     if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
     gDrawBefore = gDrawAfter = false;
     XPLMUnregisterFlightLoopCallback(statusLoop, nullptr);
-    weather_test::restore();
+    weather_test::leave();
     XPLMUnregisterFlightLoopCallback(drawWatchdog, nullptr);
     XPLMUnregisterFlightLoopCallback(particleLoop, nullptr);
     gParticles.stop();
