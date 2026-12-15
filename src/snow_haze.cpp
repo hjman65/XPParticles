@@ -17,6 +17,9 @@ bool gActive = false;
 float gBefore = 0;  // the visibility without us (statute miles)
 float gWrote = 0;   // what we set it to
 double gLastSnow = 0;
+int gOverwritten = 0;       // how often something else replaced our value lately
+double gLastOverwritten = 0;
+double gQuietUntil = 0;     // after too often: hands off until then
 
 void find()
 {
@@ -55,11 +58,24 @@ void update(float snow, const Params& p)
     const double now = XPLMGetElapsedTime();
     if (snow > 0.02f) gLastSnow = now;
     else if (gActive && now - gLastSnow > 20) release();
-    if (snow <= 0.02f) return;
+    if (snow <= 0.02f || now < gQuietUntil) return;
 
     const float is = XPLMGetDataf(gVis);
     // Someone else changed it (you, or X-Plane): that is the weather's own now.
     if (!gActive || differs(is, gWrote)) gBefore = is;
+    // If it keeps happening, X-Plane or another add-on sets it all the time:
+    // taking turns would make the view (and the glow of lights) flicker.
+    if (gActive && differs(is, gWrote)) {
+        gOverwritten = now - gLastOverwritten < 30 ? gOverwritten + 1 : 1;
+        gLastOverwritten = now;
+        if (gOverwritten >= 3) {
+            xppLog("Snow haze: something else keeps setting the visibility (%.2f miles); leaving it alone for 5 minutes", is);
+            gActive = false;
+            gOverwritten = 0;
+            gQuietUntil = now + 300;
+            return;
+        }
+    }
     const float want = std::min(visibility(snow, p), gBefore);
     if (!gActive && !differs(want, is)) return; // already as hazy as that
     if (gActive && !differs(is, gWrote) && std::fabs(want - gWrote) < 0.1f * gWrote) return; // close enough

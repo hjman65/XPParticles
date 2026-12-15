@@ -35,6 +35,17 @@ double gSetAt = 0;
 double gRegenAt = -1; // when to have X-Plane rebuild its weather; -1 = not wanted
 int gReports = 0;
 
+// After a test ends: whether X-Plane's weather settles or keeps jumping.
+struct Watched {
+    const char* name;
+    double first = 0, last = 0, lo = 0, hi = 0;
+    int turns = 0, dir = 0; // how often it went the other way
+};
+Watched gWatched[] = {{"sim/weather/region/visibility_reported_sm"}, {"sim/weather/region/rain_percent"},
+                      {"sim/weather/view/rain_ratio"}, {"sim/weather/view/snow_ratio"},
+                      {"sim/weather/region/weather_source"}, {"sim/weather/region/change_mode"}};
+double gWatchUntil = -1; // -1 = not watching
+
 std::vector<float> read(const Value& v)
 {
     if (!v.ref) return {};
@@ -80,6 +91,31 @@ double number(const char* name)
     return t & xplmType_Double ? XPLMGetDatad(r) : t & xplmType_Float ? XPLMGetDataf(r) : XPLMGetDatai(r);
 }
 
+void watch()
+{
+    const bool start = gWatchUntil < 0;
+    if (start) gWatchUntil = XPLMGetElapsedTime() + 30;
+    for (Watched& w : gWatched) {
+        const double v = number(w.name);
+        if (start) {
+            w.first = w.last = w.lo = w.hi = v;
+            w.turns = w.dir = 0;
+            continue;
+        }
+        const int dir = v > w.last + 0.01 ? 1 : v < w.last - 0.01 ? -1 : 0;
+        if (dir != 0 && w.dir != 0 && dir != w.dir) ++w.turns;
+        if (dir != 0) w.dir = dir;
+        w.last = v;
+        w.lo = std::min(w.lo, v);
+        w.hi = std::max(w.hi, v);
+    }
+    if (start || XPLMGetElapsedTime() < gWatchUntil) return;
+    gWatchUntil = -1;
+    for (const Watched& w : gWatched)
+        xppLog("30 s after the weather test: %s %.2f -> %.2f (between %.2f and %.2f)%s", w.name, w.first, w.last, w.lo, w.hi,
+               w.turns >= 3 ? ", KEEPS JUMPING" : "");
+}
+
 } // namespace
 
 void set(bool snow, float amount, float visibility)
@@ -88,6 +124,7 @@ void set(bool snow, float amount, float visibility)
     if (!gActive)
         for (Value& v : gValues) v.saved = read(v);
     gActive = true;
+    gWatchUntil = -1;
 
     const double ground = std::max(0.0, number("sim/flightmodel/position/elevation") -
                                             std::max(0.0, number("sim/flightmodel/position/y_agl")));
@@ -131,6 +168,8 @@ void restore()
     write(gValues[kImmediate], gValues[kImmediate].saved);
     gRegenAt = XPLMGetElapsedTime() + 0.5;
     xppLog("Weather test: off, the weather from before is back");
+    gWatchUntil = -1;
+    watch();
 }
 
 bool active() { return gActive; }
@@ -141,6 +180,7 @@ void leave()
         xppLog("Weather test: the plugin is stopping; the test weather stays (change it in X-Plane's weather settings)");
     gActive = false;
     gRegenAt = -1;
+    gWatchUntil = -1;
 }
 
 void poll()
@@ -155,6 +195,7 @@ void poll()
         xppLog("Weather test: %s", c ? "X-Plane rebuilds its weather now (regen_weather)"
                                      : "this X-Plane has no regen_weather command; the weather changes slowly");
     }
+    if (gWatchUntil >= 0) watch();
     static const double when[] = {3, 15, 75}; // s; clouds may take X-Plane a minute
     if (!gActive || gReports >= 3 || XPLMGetElapsedTime() - gSetAt < when[gReports]) return;
     xppLog("Weather test after %.0f s: rain_percent %.2f, rain on the aircraft %.2f, at the camera rain %.2f snow %.2f, "

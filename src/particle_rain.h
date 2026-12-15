@@ -78,11 +78,14 @@ private:
               const std::string& objLines);
     void unload(System& s);
     std::string billboardMode();
-    std::string mainSystem(const std::string& tex, const Params& p, int index, std::string& objLines);
+    std::string mainSystem(const std::string& tex, const Params& p, const System& sys, int share, std::string& objLines);
     std::string beamSystem(const std::string& tex, const Params& p, const Segment& seg, std::string& objLines);
     static void place(System& s, const Vec3& pos, const Vec3& u);
     static void place(System& s, const Vec3& pos, double psi, double theta, double phi);
-    void updateMain(System& s, const FrameState& f, const Params& p, const Vec3& u, float rateScale, float look);
+    // share: how many systems the counts in p are split over; agl: the camera's height
+    // above the ground for the distant snow, -1 for the main layers.
+    void updateMain(System& s, int share, const FrameState& f, const Params& p, const Vec3& u, float rateScale, float look,
+                    double agl = -1);
 
     static const int kMaxSegments = 64; // 40 until v0.6.8: with 8 lamps the beams ended ~78 m out
     // The main rain or snow. X-Plane allows ~16000 particles of a kind in one
@@ -91,6 +94,13 @@ private:
     System main_[kMainSystems];
     int mainUsed_ = 1; // how many the settings need
     static int mainSystemsFor(const Params& p);
+    // Snow beyond the main layers: the same kind of system, with a middle and
+    // a far layer of bigger, sparser flakes that keep away from the camera.
+    static const int kDistantSystems = 4;
+    System distant_[kDistantSystems];
+    int distantUsed_ = 0;
+    static Params distantParams(const Params& p);
+    XPLMDataRef agl_ = nullptr;
     std::string status_ = "Now: starting";
     System beams_[kMaxSegments];
     std::vector<Segment> segments_;

@@ -34,6 +34,11 @@ because X-Plane doesn't allow plugins to draw 3D under Metal.
 
 ### Updating without restarting X-Plane
 
+The plugin looks for a new release when X-Plane starts and downloads it. Then
+click **Plugins > XPParticles > Update: ... is ready** to load it at once; if you
+don't, it loads the next time X-Plane starts. Your old settings are kept as
+`XPParticles.ini.bak`.
+
 `XPParticles.xpl` is a small loader. It runs a temporary copy of
 `XPParticles_core.dll`, which has all of the plugin's code, so the real file
 is never locked. To try a new build while the sim is running:
@@ -78,7 +83,8 @@ size figure for the aircraft, written to Log.txt), `cabin_half_width_m` and
   a minute to change. The menu's **Now:** line shows what X-Plane reports and
   how many particles that gives. **Weather test: off** puts your weather back.
   `rain_density_curve` and `snow_density_curve` set how big the steps are;
-  `particle_count`, `particle_far_count`, `snow_count` and `snow_far_count`
+  `particle_count`, `particle_far_count`, `snow_count`, `snow_far_count`,
+  `snow_mid_count` (to 80 m) and `snow_distant_count` (to 180 m)
   set the amount in the heaviest weather (lower them for a better frame rate).
 - **Plugins > XPParticles > Test: force rain / force snow** shows precipitation
   regardless of the weather. **Follow X-Plane weather** goes back to normal.
