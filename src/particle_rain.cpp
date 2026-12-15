@@ -217,7 +217,8 @@ void unregisterSystem(ParticleRain::System& s)
 
 void ParticleRain::registerDatarefs()
 {
-    registerSystem(main_, "xpparticles/pss/",
+    for (int i = 0; i < kMainSystems; ++i)
+        registerSystem(main_[i], i == 0 ? std::string("xpparticles/pss/") : "xpparticles/pss" + std::to_string(i + 1) + "/",
                    {"speed", "alpha", "heading", "pitch", "near_side_rate", "near_below_rate", "near_above_rate",
                     "near_w", "near_y0", "near_y1", "near_plug_lo_rate", "near_plug_hi_rate", "near_plug_z",
                     "far_side_rate", "far_below_rate", "far_above_rate", "far_w", "far_y0", "far_y1",
@@ -240,7 +241,7 @@ void ParticleRain::registerDatarefs()
 
 void ParticleRain::unregisterDatarefs()
 {
-    unregisterSystem(main_);
+    for (System& s : main_) unregisterSystem(s);
     for (System& s : beams_) unregisterSystem(s);
     for (System& s : drips_) unregisterSystem(s);
     unregisterSystem(drift_);
@@ -455,14 +456,22 @@ double clampd(double v, double lo, double hi) { return std::min(std::max(v, lo),
 
 } // namespace
 
-std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, std::string& objLines)
+// How many systems the main rain or snow needs for its most particles.
+int ParticleRain::mainSystemsFor(const Params& p)
+{
+    const double most = std::max(p.particle_count, p.particle_far_count);
+    return static_cast<int>(clampd(std::ceil(most / kMaxParticles), 1, kMainSystems));
+}
+
+std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, int index, std::string& objLines)
 {
     // Snow: round dots facing you, not streaks along the motion.
     const std::string mode = snow_ ? std::string("BILLBOARD") : billboardMode();
     const double life = std::max(p.particle_life_s, 0.1f);
     const double nearBox = std::max(p.particle_box_m, 1.0f);
     const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
-    const double nearCount = std::max(p.particle_count, 0.0f), farCount = std::max(p.particle_far_count, 0.0f);
+    const double nearCount = std::max(p.particle_count, 0.0f) / mainUsed_,
+                 farCount = std::max(p.particle_far_count, 0.0f) / mainUsed_;
     const double lit = clampd(p.particle_lit, 0, 1);
     // Rain is clear: greyish, and by default added as light rather than painted over the scene.
     const float tint = static_cast<float>(clampd(p.particle_tint, 0, 1));
@@ -475,7 +484,7 @@ std::string ParticleRain::mainSystem(const std::string& tex, const Params& p, st
 
     std::string s = pssHeader(tex) + particleBlock(nearL, mode) + particleBlock(farL, mode);
     // Dataref order per layer for layerEmitters; see registerDatarefs.
-    const std::vector<std::string>& n = main_.refNames;
+    const std::vector<std::string>& n = main_[index].refNames;
     auto refsFor = [&](int base) {
         return std::vector<std::string>{n[base],     n[base + 1], n[base + 2], n[base + 3], n[base + 4],
                                         n[base + 5], n[kSpeed],   n[kAlpha],   n[kHeading], n[kPitch],
@@ -672,6 +681,7 @@ Params ParticleRain::effective(const Params& in) const
     if (!snow_) return p;
     p.particle_count = in.snow_count;
     p.particle_far_count = in.snow_far_count;
+    p.rain_density_curve = in.snow_density_curve;
     p.particle_width_m = in.snow_width_m;
     p.particle_length = in.snow_width_m; // billboards: as tall as wide
     p.particle_alpha = in.snow_alpha;
@@ -768,11 +778,14 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
 
     // Near-layer density, which the beam rain matches.
     const double nearBox = std::max(p.particle_box_m, 1.0f);
-    mainDensity_ = std::max(p.particle_count, 0.0f) / std::pow(2 * nearBox, 3.0);
+    // The beams keep their own number of drops (a budget of their own), as
+    // tuned with these counts: heavy rain now has more around you.
+    mainDensity_ = clampd(p.particle_count, 0, snow_ ? 12000 : 16000) / std::pow(2 * nearBox, 3.0);
+    mainUsed_ = mainSystemsFor(p);
     nearBox_ = nearBox;
     {
         const double farBox = std::max(p.particle_far_box_m, static_cast<float>(nearBox) * 1.5f);
-        farDensity_ = std::max(p.particle_far_count, 0.0f) / std::pow(2 * farBox, 3.0);
+        farDensity_ = clampd(p.particle_far_count, 0, snow_ ? 10000 : 16000) / std::pow(2 * farBox, 3.0);
     }
     lastInside_ = -1;
 
@@ -919,9 +932,14 @@ void ParticleRain::start(const std::string& pluginDir, const Params& pIn, bool r
     marker_ = marker.u8string();
     framesSinceLoad_ = 0;
 
-    std::string objLines;
-    const std::string mainPss = mainSystem(tex, p, objLines);
-    if (!load(main_, dir, gen + "_main", mainPss, objLines)) return;
+    for (int i = 0; i < mainUsed_; ++i) {
+        std::string objLines;
+        const std::string mainPss = mainSystem(tex, p, i, objLines);
+        const bool ok = load(main_[i], dir, gen + "_main" + (i ? std::to_string(i + 1) : std::string()), mainPss, objLines);
+        if (!ok && i == 0) return;
+    }
+    xppLog("Main %s: up to %.0f near and %.0f far, in %d system(s)", snow_ ? "snow" : "rain", p.particle_count,
+           p.particle_far_count, mainUsed_);
     int beamsLoaded = 0;
     for (size_t i = 0; i < segments_.size(); ++i) {
         std::string lines;
@@ -1099,7 +1117,7 @@ void ParticleRain::stop(bool keepShell)
         fs::remove(fs::u8path(marker_), ec);
         marker_.clear();
     }
-    unload(main_);
+    for (System& s : main_) unload(s);
     for (System& s : beams_) unload(s);
     for (System& s : drips_) unload(s);
     unload(drift_);
@@ -1316,12 +1334,14 @@ void setAim(float* v, const BoxFrame& b, const Vec3& u)
 // way the rain moves past the camera, around the camera and, in cockpit and
 // cabin views, around the fuselage, so no drop starts where it would pass
 // you or fall inside the aircraft.
-void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& u, float rateScale)
+void ParticleRain::updateMain(System& s, const FrameState& f, const Params& p, const Vec3& u, float rateScale,
+                              float look)
 {
-    float* v = main_.values.data();
+    if (!s.inst) return;
+    float* v = s.values.data();
     v[kSpeed] = static_cast<float>(len(u));
     const float night = std::min(std::max(p.particle_night_visibility, 0.0f), 1.0f);
-    v[kAlpha] = night + (1.0f - night) * f.daylight;
+    v[kAlpha] = (night + (1.0f - night) * f.daylight) * look;
 
     const BoxFrame b = boxFrame(f, u, false);
     const double nearB = std::max(p.particle_box_m, 1.0f);
@@ -1372,8 +1392,9 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
                    f.eyeZ, 2 * fu.hw, 2 * fu.hh);
     }
 
-    const double nearCount = std::min(std::max(p.particle_count, 0.0f), static_cast<float>(kMaxParticles));
-    const double farCount = std::min(std::max(p.particle_far_count, 0.0f), static_cast<float>(kMaxParticles));
+    // This system's share.
+    const double nearCount = clampd(p.particle_count / mainUsed_, 0, kMaxParticles);
+    const double farCount = clampd(p.particle_far_count / mainUsed_, 0, kMaxParticles);
     // X-Plane starts each frame's drops at the same spots in the box, so drops
     // fell one after another down the same lines. A random shift every frame
     // scatters them; the hole moves with the camera's spot and widens by the
@@ -1403,11 +1424,11 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     if (zc < farB) {
         // The fill comes in two parts, below and above y = 0, which must be
         // in the hole: if it isn't, move the boxes along y until it is.
-        const double s = y0 > 0 ? y0 + 0.01 : y1 < 0 ? y1 - 0.01 : 0.0;
-        origin = add(origin, scale(b.Y, s));
-        y0 -= s;
-        y1 -= s;
-        camY -= s;
+        const double dy = y0 > 0 ? y0 + 0.01 : y1 < 0 ? y1 - 0.01 : 0.0;
+        origin = add(origin, scale(b.Y, dy));
+        y0 -= dy;
+        y1 -= dy;
+        camY -= dy;
     }
     setLayer(v, kNear, nearB, rateScale * nearCount / std::pow(2 * nearB, 3.0), w, y0, y1, zc);
     // The far layer is sparse, so it may overlap the near box; it only keeps a
@@ -1416,7 +1437,7 @@ void ParticleRain::updateMain(const FrameState& f, const Params& p, const Vec3& 
     setLayer(v, kFar, farB, rateScale * farCount / std::pow(2 * farB, 3.0), std::max(w, c2 + std::fabs(jx)),
              std::min(y0, camY - c2), std::max(y1, camY + c2), zc);
     setAim(v, b, u);
-    place(main_, origin, b.psi, b.theta, b.phi);
+    place(s, origin, b.psi, b.theta, b.phi);
 }
 
 // X-Plane fades a light's brightness up and down when it is switched. The
@@ -1525,7 +1546,10 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     }
     if (p.beam_rain != 0) AircraftLights::watch();
     updateShell(f, pIn); // (also when no rain is loaded)
-    if (!main_.inst) return;
+    if (!main_[0].inst) {
+        status_ = "Now: particles not loaded (see Log.txt)";
+        return;
+    }
     const float life = std::max(p.particle_life_s, 0.1f);
     const float precip = p.enabled != 0 ? f.precip : 0.0f;
     // How hard it rains, from X-Plane's precipitation (0..1): the share of
@@ -1533,14 +1557,24 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
     // the densest) and how opaque they are (drizzle's small drops are faint;
     // snow keeps full opacity).
     const float amount = precip > 0 ? std::pow(precip, clampd(p.rain_density_curve, 0.2, 2)) : 0.0f;
+    // The light beams: gentler, as light rain must still show in them.
+    const float beamAmount = precip > 0 ? std::pow(precip, 0.8f) : 0.0f;
     const float lightA = static_cast<float>(clampd(p.rain_light_opacity, 0, 1));
     const float look = precip <= 0 ? 0.0f : snow_ ? 1.0f : (lightA + (1 - lightA) * std::sqrt(precip)) * (1 - f.snowMix) + f.snowMix;
     {
         const int band = precip <= 0 ? 0 : precip < 0.15f ? 1 : precip < 0.4f ? 2 : precip < 0.7f ? 3 : 4;
+        static const char* names[] = {"none", "very light", "light", "medium", "heavy"};
+        char text[160];
+        if (precip <= 0)
+            std::snprintf(text, sizeof(text), "Now: nothing falling (%.0f C)", f.dbgTempC);
+        else
+            std::snprintf(text, sizeof(text), "Now: %s %s (X-Plane %.2f), %.0f%% of full, ~%.0f particles", names[band],
+                          snow_ ? "snow" : "rain", precip, 100 * amount,
+                          amount * (std::max(p.particle_count, 0.0f) + std::max(p.particle_far_count, 0.0f)));
+        status_ = text;
         if (band != loggedBand_) {
             loggedBand_ = band;
-            static const char* names[] = {"none", "drizzle", "light", "moderate", "heavy"};
-            xppLog("Rain intensity: %s (X-Plane precipitation %.2f): %.0f%% of the drops, %.0f%% opacity, falling %.1f m/s",
+            xppLog("Intensity: %s (X-Plane precipitation %.2f): %.0f%% of the drops, %.0f%% opacity, falling %.1f m/s",
                    names[band], precip, 100 * amount, 100 * look, f.fallSpeed);
         }
     }
@@ -1595,8 +1629,7 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
 
     // --- Main rain: lit by the sky; at night only particle_night_visibility
     // of it shows (X-Plane does not light particles with lamps).
-    updateMain(f, p, u, amount / life);
-    main_.values[kAlpha] *= look;
+    for (int i = 0; i < mainUsed_; ++i) updateMain(main_[i], f, p, u, amount / life, look);
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as
     // the light is on, fading with distance; hardly visible in daylight.
@@ -1681,12 +1714,12 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         float* v = beams_[i].values.data();
         const double count = densityAt(sg) * segVolume(sg, p) * std::max(p.beam_density, 0.0f) * sg.thin;
         // Left and right halves each get half; no hole (w = 0, y0 = y1 = middle).
-        double rate = 0.5 * amount * count / beamLife; // per half of the box
+        double rate = 0.5 * beamAmount * count / beamLife; // per half of the box
         // Just switched on: the beam's full load of drops in the first two
         // frames, so it is full at once rather than filling over a drop's life.
         const size_t b = static_cast<size_t>(sg.beam);
         if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] >= 1 && onFrames_[b] <= 2)
-            rate = std::max(rate, std::min(0.25 * amount * count / frameDt_, 90000.0));
+            rate = std::max(rate, std::min(0.25 * beamAmount * count / frameDt_, 90000.0));
         else if (strength > 0.01f && b < onFrames_.size() && onFrames_[b] > 2) {
             // Those first drops all die within (1 +- gLifeVar) lives: none
             // more until then, and as fast as they die while they do, so the
@@ -1762,13 +1795,13 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         place(beams_[i], at, bf.psi, bf.theta, bf.phi);
     }
 
-    updateDrips(f, p, k, windK, main_.values[kAlpha]);
+    updateDrips(f, p, k, windK, main_[0].values[kAlpha]);
     updateDrift(f, pIn, k);
 
     const int state = precip > 0 ? 1 : 0;
     if (state != lastState_) {
         lastState_ = state;
-        const float* v = main_.values.data();
+        const float* v = main_[0].values.data();
         xppLog("Particle rain: %s (near rate %.0f/s, speed %.1f m/s, precipitation %.2f, opacity x%.2f)",
                state ? "emitting" : "idle", 2 * v[kNear] + v[kNear + 1] + v[kNear + 2], speed, f.precip,
                v[kAlpha]);

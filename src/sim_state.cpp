@@ -156,6 +156,7 @@ void SimState::init()
     if (!precip_.valid()) rainPercent_.find({"sim/weather/rain_percent"});
     // Those are rain only; X-Plane reports falling snow separately.
     snowRatio_.find({"sim/weather/view/snow_ratio"});
+    regionRain_.find({"sim/weather/region/rain_percent"});
     temp_.find({"sim/weather/aircraft/temperature_ambient_deg_c", "sim/weather/temperature_ambient_c",
                 "sim/cockpit2/temperature/outside_air_temp_degc"});
     windX_.find({"sim/weather/aircraft/wind_now_x_msc", "sim/weather/wind_now_x_msc"});
@@ -226,10 +227,14 @@ const FrameState& SimState::update(const Params& p)
         const float snow = clamp01(static_cast<float>(snowRatio_.get()));
         f_.precip = std::max(rain, snow);
         const int source = f_.precip <= 0.001f ? 0 : snow > rain ? 2 : 1;
-        if (source != loggedSource_) {
+        // Also as it gets stronger or weaker, with the weather's own setting,
+        // to see whether X-Plane passes on how hard it rains or snows.
+        if (source != loggedSource_ || std::fabs(f_.precip - loggedPrecip_) >= 0.1f) {
             loggedSource_ = source;
-            xppLog("X-Plane's precipitation: %s (rain %.2f, snow %.2f, outside %.1f C)",
-                   source == 0 ? "none" : source == 1 ? "rain" : "snow", rain, snow, temp_.get(15.0));
+            loggedPrecip_ = f_.precip;
+            xppLog("X-Plane's precipitation: %s (rain %.2f, snow %.2f, outside %.1f C; region rain_percent %.2f)",
+                   source == 0 ? "none" : source == 1 ? "rain" : "snow", rain, snow, temp_.get(15.0),
+                   regionRain_.get(-1));
         }
     }
 

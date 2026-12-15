@@ -7,6 +7,7 @@
 #include "sim_state.h"
 #include "survey.h"
 #include "updater.h"
+#include "weather_test.h"
 
 #include "XPLMDataAccess.h"
 #include "XPLMDisplay.h"
@@ -38,7 +39,7 @@ XPLMDataRef gModernDriver = nullptr;
 XPLMMenuID gMenu = nullptr;
 XPPHost* gHost = nullptr; // set when run by the loader (XPParticles.xpl)
 int gItemUpdate = -1;
-int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1, gItemAttach = -1, gItemShell = -1;
+int gItemEnabled = -1, gItemRain = -1, gItemSnow = -1, gItemWeather = -1, gItemSolid = -1, gItemAttach = -1, gItemShell = -1, gItemStatus = -1;
 
 struct ActiveOverride {
     DataRef ref;
@@ -119,7 +120,8 @@ void updateMenuChecks()
 }
 
 enum MenuItem {
-    kMenuEnabled = 1, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuAttach, kMenuShell,
+    kMenuEnabled = 1, kMenuStatus, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid, kMenuAttach, kMenuShell,
+    kMenuLightRain, kMenuMediumRain, kMenuHeavyRain, kMenuLightSnow, kMenuMediumSnow, kMenuHeavySnow, kMenuWeatherBack,
     kMenuReload, kMenuSave, kMenuReloadPlugin, kMenuSurvey, kMenuUpdate, kMenuSnowReport
 };
 
@@ -130,6 +132,27 @@ float snowReportLoop(float, float, int, void*)
     const char sep = gIniPath.find('\\') != std::string::npos ? '\\' : '/';
     writeSnowReport(parentDir(gIniPath) + sep + "XPParticles_snow.txt");
     return 0; // once
+}
+
+// Sets X-Plane's weather, and the plugin to follow it.
+void testWeather(bool snow, float amount)
+{
+    gSettings.p.force_precip = -1;
+    gSettings.p.force_snow = -1;
+    weather_test::set(snow, amount);
+}
+
+// The menu's line on what falls now.
+float statusLoop(float, float, int, void*)
+{
+    static std::string shown;
+    weather_test::poll();
+    const std::string& s = gParticles.status();
+    if (gMenu && gItemStatus >= 0 && s != shown) {
+        shown = s;
+        XPLMSetMenuItemName(gMenu, gItemStatus, s.c_str(), 0);
+    }
+    return 0.5f;
 }
 
 void menuHandler(void*, void* itemRef)
@@ -149,6 +172,13 @@ void menuHandler(void*, void* itemRef)
         p.force_precip = 0.8f;
         p.force_snow = 1;
         break;
+    case kMenuLightRain: testWeather(false, 0.25f); break;
+    case kMenuMediumRain: testWeather(false, 0.55f); break;
+    case kMenuHeavyRain: testWeather(false, 1.0f); break;
+    case kMenuLightSnow: testWeather(true, 0.25f); break;
+    case kMenuMediumSnow: testWeather(true, 0.55f); break;
+    case kMenuHeavySnow: testWeather(true, 1.0f); break;
+    case kMenuWeatherBack: weather_test::restore(); break;
     case kMenuSolid: p.debug_solid = p.debug_solid != 0 ? 0.0f : 1.0f; break;
     case kMenuAttach: p.attach_to_aircraft = p.attach_to_aircraft != 0 ? 0.0f : 1.0f; break;
     case kMenuShell: p.shell_force = p.shell_force >= 0 ? -1.0f : 1.0f; break;
@@ -204,6 +234,16 @@ void createMenu()
         return XPLMAppendMenuItem(gMenu, name, reinterpret_cast<void*>(static_cast<intptr_t>(id)), 0);
     };
     gItemEnabled = add("Enabled", kMenuEnabled);
+    XPLMAppendMenuSeparator(gMenu);
+    gItemStatus = add("Now: starting", kMenuStatus);
+    XPLMEnableMenuItem(gMenu, gItemStatus, 0);
+    add("Weather test: light rain", kMenuLightRain);
+    add("Weather test: medium rain", kMenuMediumRain);
+    add("Weather test: heavy rain", kMenuHeavyRain);
+    add("Weather test: light snow", kMenuLightSnow);
+    add("Weather test: medium snow", kMenuMediumSnow);
+    add("Weather test: heavy snow", kMenuHeavySnow);
+    add("Weather test: off (put the weather back)", kMenuWeatherBack);
     XPLMAppendMenuSeparator(gMenu);
     gItemWeather = add("Follow X-Plane weather", kMenuWeather);
     gItemRain = add("Test: force rain", kMenuRain);
@@ -431,6 +471,7 @@ PLUGIN_API int XPluginEnable(void)
     xppLog("Enabled. 3D draw callback registered: before %s, after %s. Graphics: %s", gDrawBefore ? "yes" : "NO",
            gDrawAfter ? "yes" : "NO",
            !gModernDriver ? "unknown" : (XPLMGetDatai(gModernDriver) ? "Vulkan/Metal" : "OpenGL"));
+    XPLMRegisterFlightLoopCallback(statusLoop, 1.0f, nullptr);
     XPLMRegisterFlightLoopCallback(drawWatchdog, 5.0f, nullptr);
     gEnabled = true;
     gStartIn = 120; // not now: see gStartIn
@@ -446,6 +487,8 @@ PLUGIN_API void XPluginDisable(void)
     if (gDrawBefore) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 1, nullptr);
     if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
     gDrawBefore = gDrawAfter = false;
+    XPLMUnregisterFlightLoopCallback(statusLoop, nullptr);
+    weather_test::restore();
     XPLMUnregisterFlightLoopCallback(drawWatchdog, nullptr);
     XPLMUnregisterFlightLoopCallback(particleLoop, nullptr);
     gParticles.stop();

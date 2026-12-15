@@ -99,7 +99,8 @@ private:
     Vec3 lastCam_;
     bool haveLastCam_ = false;
 
-    DataRef precip_, rainPercent_, snowRatio_, temp_;
+    DataRef precip_, rainPercent_, snowRatio_, regionRain_, temp_;
+    float loggedPrecip_ = 0;
     int loggedSource_ = -1; // which X-Plane value last drove the precipitation (for the log)
     DataRef windX_, windY_, windZ_;
     DataRef planeX_, planeY_, planeZ_, planeVX_, planeVY_, planeVZ_;
