@@ -1384,7 +1384,13 @@ void ParticleRain::update(const FrameState& f, const Params& pIn)
         if (!agl_) agl_ = XPLMFindDataRef("sim/flightmodel/position/y_agl");
         // The camera's height above the ground, taking it as level from the aircraft.
         const double agl = std::max(0.0, (agl_ ? XPLMGetDataf(agl_) : 0.0f) + f.camera.y - f.acfPos.y);
-        for (int i = 0; i < distantUsed_; ++i) updateMain(distant_[i], distantUsed_, f, d, u, amount / life, look, agl);
+        // Drawn big to show at all, these flakes look closer than they are, and
+        // at their true speed as if they hung in the air: they fall and drift
+        // faster (same slant). The aircraft's own motion stays as it is.
+        const double k2 = clampd(p.snow_distant_speed, 1, 5);
+        const Vec3 own = scale(f.cameraVel, k);
+        const Vec3 u2 = sub(scale(add(u, own), k2), own);
+        for (int i = 0; i < distantUsed_; ++i) updateMain(distant_[i], distantUsed_, f, d, u2, amount / life, look, agl);
     }
 
     // --- Rain in the aircraft's light beams: glows by itself, as bright as

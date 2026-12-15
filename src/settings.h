@@ -90,7 +90,8 @@
     X(snow_distant_count, 48000.0f, "Snow, far distance: flakes in the heaviest snow (max 64000); 0 = none") \
     X(snow_distant_box_m, 180.0f, "Snow, far distance: extends this far from the camera (m)")         \
     X(snow_distant_width_m, 0.16f, "Snow, far distance: flake size (m); bigger so distant flakes show") \
-    X(snow_distant_alpha, 0.19f, "Snow, middle and far distance: flake opacity 0..1")                  \
+    X(snow_distant_speed, 2.5f, "Snow, middle and far distance: falls this many times faster than near snow (1 = true speed)") \
+    X(snow_distant_alpha, 0.3f, "Snow, middle and far distance: flake opacity 0..1")                  \
     X(snow_count, 96000.0f, "Snow, near layer: flakes in the heaviest snow (max 128000)")                    \
     X(snow_far_count, 96000.0f, "Snow, far layer: flakes in the heaviest snow (max 128000)")                 \
     X(snow_width_m, 0.015f, "Snow, near layer: flake size (m)")                                         \
@@ -100,7 +101,7 @@
     X(snow_life_s, 2.5f, "How long each flake lives (s); shorter lets snow fill closer upwind of the aircraft")   \
     X(snow_lit, 0.9f, "How much scene light brightens snow, 0..1 (white flakes catch it)")            \
     X(snow_emissive, 0.03f, "How much flakes glow by themselves, so snow shows at night outside the lights") \
-    X(snow_night_visibility, 0.18f, "How much of the snow shows at night outside the lights (0..1)")   \
+    X(snow_night_visibility, 0.3f, "How much of the snow shows at night outside the lights (0..1)")   \
     X(snow_additive, 1.0f, "1 = flakes add light (never dark specks), 0 = painted over the scene")    \
     X(snow_flutter_deg, 15.0f, "How far each flake's path strays from straight (degrees): flutter")   \
     X(beam_snow_size_m, 0.025f, "Snow in the light beams: flake size (m)")                             \
