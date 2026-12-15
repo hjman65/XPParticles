@@ -154,6 +154,8 @@ void SimState::init()
                   "sim/weather/precipitation_on_aircraft_ratio"});
     // Old name, only if the new one is missing (X-Plane warns about using it).
     if (!precip_.valid()) rainPercent_.find({"sim/weather/rain_percent"});
+    // Those are rain only; X-Plane reports falling snow separately.
+    snowRatio_.find({"sim/weather/view/snow_ratio"});
     temp_.find({"sim/weather/aircraft/temperature_ambient_deg_c", "sim/weather/temperature_ambient_c",
                 "sim/cockpit2/temperature/outside_air_temp_degc"});
     windX_.find({"sim/weather/aircraft/wind_now_x_msc", "sim/weather/wind_now_x_msc"});
@@ -187,12 +189,13 @@ void SimState::init()
                      "sim/flightmodel2/lights/taxi_lights_brightness_ratio"});
     taxiSwitch_.find({"sim/cockpit2/switches/taxi_light_on", "sim/cockpit/electrical/taxi_light_on"});
 
-    const DataRef* report[] = {&modelview, &projection, &viewport, &reverseZ, &precip_, &rainPercent_,
+    const DataRef* report[] = {&modelview, &projection, &viewport, &reverseZ, &precip_, &rainPercent_, &snowRatio_,
                                &temp_, &windX_, &landingRatio_, &landingSwitch_, &taxiRatio_, &taxiSwitch_};
     for (const DataRef* d : report) {
         if (d->valid()) xppLog("Using dataref %s", d->name());
     }
     if (!precip_.valid() && !rainPercent_.valid()) xppLog("WARNING: no precipitation dataref found");
+    if (!snowRatio_.valid()) xppLog("WARNING: no snowfall dataref found; snow may not show");
     if (!temp_.valid()) xppLog("WARNING: no temperature dataref found; assuming rain");
     if (!windX_.valid()) xppLog("WARNING: no wind dataref found; precipitation will not drift");
     if (!modelview.valid() || !projection.valid() || !viewport.valid())
@@ -215,10 +218,16 @@ const FrameState& SimState::update(const Params& p)
     // --- Precipitation amount and type
     if (p.force_precip >= 0.0f) {
         f_.precip = clamp01(p.force_precip);
-    } else if (precip_.valid()) {
-        f_.precip = clamp01(static_cast<float>(precip_.get()));
     } else {
-        f_.precip = clamp01(static_cast<float>(rainPercent_.get()));
+        const float rain = clamp01(static_cast<float>(precip_.valid() ? precip_.get() : rainPercent_.get()));
+        const float snow = clamp01(static_cast<float>(snowRatio_.get()));
+        f_.precip = std::max(rain, snow);
+        const int source = f_.precip <= 0.001f ? 0 : snow > rain ? 2 : 1;
+        if (source != loggedSource_) {
+            loggedSource_ = source;
+            xppLog("X-Plane's precipitation: %s (rain %.2f, snow %.2f, outside %.1f C)",
+                   source == 0 ? "none" : source == 1 ? "rain" : "snow", rain, snow, temp_.get(15.0));
+        }
     }
 
     f_.dbgTempC = static_cast<float>(temp_.get(15.0));
