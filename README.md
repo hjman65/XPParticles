@@ -77,7 +77,8 @@ is never locked. To try a new build while the sim is running:
 1. Copy the new `XPParticles_core.dll` over the old one in `win_x64/`.
 2. Click **Plugins > XPParticles > Reload plugin**.
 
-The new code starts at once. Test toggles (enabled, forced rain or snow, solid
+The plugin switches itself off, swaps the code and switches itself on again,
+which takes about 20 seconds. Test toggles (enabled, forced rain or snow, solid
 white particles) carry over; other settings are read again from
 `XPParticles.ini`. If the new core fails to load, the menu shows only a
 **Reload plugin** item: put a working core back and click it.

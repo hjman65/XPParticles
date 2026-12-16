@@ -75,8 +75,8 @@ std::wstring wide(const std::string& s)
 
 // Keeps winhttp.dll loaded until X-Plane ends. Its worker threads can outlive
 // our last request; if reloading the core unloads the DLL (the core may be its
-// only user) while one still runs, X-Plane crashes. Both known crashes after an
-// update (to v0.8.12 and v0.8.14) came right after such a reload.
+// only user) while one still runs, X-Plane could crash. A precaution: it did
+// not stop the crash after updates (v0.8.16; see wantReload in main.cpp).
 void pinWinHttp()
 {
     HMODULE m = nullptr;
