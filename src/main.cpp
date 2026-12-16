@@ -118,6 +118,8 @@ void updateMenuChecks()
     XPLMCheckMenuItem(gMenu, gItemSolid, p.debug_solid != 0 ? xplm_Menu_Checked : xplm_Menu_Unchecked);
 }
 
+int drawCallback(XPLMDrawingPhase, int, void*);
+
 enum MenuItem {
     kMenuEnabled = 1, kMenuStatus, kMenuWeather, kMenuRain, kMenuSnow, kMenuSolid,
     kMenuLightRain, kMenuMediumRain, kMenuHeavyRain, kMenuLightSnow, kMenuMediumSnow, kMenuHeavySnow, kMenuWeatherBack,
@@ -125,8 +127,14 @@ enum MenuItem {
 };
 
 
-bool gReloading = false;  // the particles are gone, the plugin reloads soon (see wantReload)
-double gReloadAt = 0;     // when (XPLMGetElapsedTime)
+// Reloading the core, in steps (see wantReload).
+enum ReloadStep { kNoReload, kSwitchedOff, kParticlesGone };
+ReloadStep gReloading = kNoReload;
+double gReloadAt = 0;     // when the next step is due (XPLMGetElapsedTime)
+bool gWasOn = false;      // enabled before the reload
+// After a reload the new core starts switched off too, and goes back on by itself.
+bool gTurnBackOn = false;
+double gTurnOnAt = -1;    // when; -1 = once the particles are loaded
 
 // Sets X-Plane's weather, and the plugin to follow it.
 void testWeather(bool snow, float amount)
@@ -149,7 +157,9 @@ float statusLoop(float, float, int, void*)
         const FrameState& f = gSim.frame();
         snow_haze::update(gSettings.p.force_precip >= 0 ? 0.0f : f.precip * f.snowMix, gSettings.p);
     }
-    const std::string& s = gParticles.status();
+    const std::string s = gReloading ? "Now: reloading the plugin, back in about 20 seconds"
+                          : gTurnBackOn ? "Now: reloaded, starting again in a few seconds"
+                                        : gParticles.status();
     if (gMenu && gItemStatus >= 0 && s != shown) {
         shown = s;
         XPLMSetMenuItemName(gMenu, gItemStatus, s.c_str(), 0);
@@ -157,21 +167,44 @@ float statusLoop(float, float, int, void*)
     return 0.5f;
 }
 
-// Before the core is reloaded: the particles go first, and the flakes still in
-// the air get time to end (they live 3 s at most by default).
+// Reloads the core the way that was found to work in the sim: switch the
+// plugin off, reload, switch it on again. Reloading while rain or snow was
+// falling crashed X-Plane 12.4.5 (updates to v0.8.12, v0.8.14 and v0.8.16),
+// also when the particles were removed 5 s before. So: nothing new falls and
+// what is in the air ends; then the particles go; then the core is swapped;
+// and the new core waits before it goes back on (gTurnBackOn).
 void wantReload()
 {
     if (!gHost || gReloading) return;
-    xppLog("Reloading the plugin: removing the particles first");
-    gParticles.stop();
+    xppLog("Reloading the plugin, step 1: switched off, waiting for what is still falling");
+    gWasOn = gSettings.p.enabled != 0 || gTurnBackOn;
+    gTurnBackOn = false;
+    gSettings.p.enabled = 0;
     snow_haze::release();
-    gReloading = true;
-    gReloadAt = XPLMGetElapsedTime() + 5;
+    gReloading = kSwitchedOff;
+    gReloadAt = XPLMGetElapsedTime() + 6;
+    updateMenuChecks();
+}
+
+void turnBackOn()
+{
+    gTurnBackOn = false;
+    gSettings.p.enabled = 1;
+    updateMenuChecks();
+    xppLog("Switched on again after the reload");
+}
+
+void unregisterDrawing()
+{
+    if (gDrawBefore) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 1, nullptr);
+    if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
+    gDrawBefore = gDrawAfter = false;
 }
 
 void menuHandler(void*, void* itemRef)
 {
     if (gReloading) return; // about to reload
+    if (gTurnBackOn) turnBackOn(); // so the click acts on the real state
     Params& p = gSettings.p;
     switch (static_cast<int>(reinterpret_cast<intptr_t>(itemRef))) {
     case kMenuEnabled: p.enabled = p.enabled != 0 ? 0.0f : 1.0f; break;
@@ -377,9 +410,26 @@ int gStartIn = 0;
 float particleLoop(float, float, int, void*)
 {
     if (gReloading) {
-        if (XPLMGetElapsedTime() < gReloadAt) return -1.0f;
+        if (XPLMGetElapsedTime() < gReloadAt) {
+            // Switched off: keeps telling X-Plane that nothing falls.
+            if (gReloading == kSwitchedOff) gParticles.update(gSim.update(gSettings.p), gSettings.p);
+            return -1.0f;
+        }
+        if (gReloading == kSwitchedOff) {
+            xppLog("Reloading the plugin, step 2: removing the particles");
+            gParticles.stop();
+            unregisterDrawing();
+            gReloading = kParticlesGone;
+            gReloadAt = XPLMGetElapsedTime() + 4;
+            return -1.0f;
+        }
+        xppLog("Reloading the plugin, step 3: swapping the core");
         gHost->requestReload(); // after this callback returns
         return 0;
+    }
+    if (gTurnBackOn) {
+        if (gTurnOnAt < 0 && gStartIn == 0) gTurnOnAt = XPLMGetElapsedTime() + 3;
+        else if (gTurnOnAt >= 0 && XPLMGetElapsedTime() >= gTurnOnAt) turnBackOn();
     }
     // Where a crash after a reload happened shows in Log.txt.
     if (gStartIn == 119 || gStartIn == 60) xppLog("Frame %d since the start", 121 - gStartIn);
@@ -402,7 +452,7 @@ float updaterLoop(float, float, int, void*)
         if (gSettings.p.update_check != 0) updater::check(gSettings.p.update_check >= 2);
     }
     updater::poll();
-    if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, updater::menuText().c_str(), 0);
+    if (gMenu && gItemUpdate >= 0) XPLMSetMenuItemName(gMenu, gItemUpdate, gReloading ? "Update: loading..." : updater::menuText().c_str(), 0);
     return 0.5f;
 }
 
@@ -428,7 +478,10 @@ PLUGIN_API int XPluginStart(char* outName, char* outSig, char* outDesc)
     gSettings.load(gIniPath);
     if (gHost && gHost->haveTestState) {
         Params& p = gSettings.p;
-        p.enabled = gHost->testState[0];
+        // -1: was on, and goes back on once this core has settled (see wantReload).
+        gTurnBackOn = gHost->testState[0] < 0;
+        gTurnOnAt = -1;
+        p.enabled = gTurnBackOn ? 0.0f : gHost->testState[0];
         p.force_precip = gHost->testState[1];
         p.force_snow = gHost->testState[2];
         p.debug_solid = gHost->testState[3];
@@ -456,7 +509,7 @@ PLUGIN_API void XPluginStop(void)
     if (gHost) {
         const Params& p = gSettings.p;
         gHost->haveTestState = 1;
-        gHost->testState[0] = p.enabled;
+        gHost->testState[0] = (gReloading && gWasOn) || gTurnBackOn ? -1.0f : p.enabled;
         gHost->testState[1] = p.force_precip;
         gHost->testState[2] = p.force_snow;
         gHost->testState[3] = p.debug_solid;
@@ -491,9 +544,7 @@ PLUGIN_API int XPluginEnable(void)
 
 PLUGIN_API void XPluginDisable(void)
 {
-    if (gDrawBefore) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 1, nullptr);
-    if (gDrawAfter) XPLMUnregisterDrawCallback(drawCallback, xplm_Phase_Modern3D, 0, nullptr);
-    gDrawBefore = gDrawAfter = false;
+    unregisterDrawing();
     XPLMUnregisterFlightLoopCallback(statusLoop, nullptr);
     weather_test::leave();
     snow_haze::release();
